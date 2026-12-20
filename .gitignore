@@ -1,0 +1,33 @@
+# 所有部署口令、测试密钥与本机配置都留在工作区。
+# 示例模板只包含变量名和非敏感的运行参数。
+.env*
+*.env
+*.env.*
+!/deploy/.env.prod.example
+*.pem
+*.key
+*.p12
+settings.xml
+.runtime/
+.local/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+node_modules/
+dist/
+target/
+*.jar
+*.log
+*.sqlite*
+*.db
+*.zip
+*.tar*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+docs/qa/
+docs/references/
+HANDOFF.md
+SPEC-*.md

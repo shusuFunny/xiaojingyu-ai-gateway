@@ -1,0 +1,116 @@
+# 从项目根构建，启动前用 --env-file deploy/.env.prod 注入真实密钥。
+# 只有 Nginx 发布端口，内部容器用服务名互访，内存上限合计 2824 MiB。
+name: xiaojingyu-ai-gateway
+x-db: &db
+  GW_DB_HOST: mysql
+  GW_DB_PORT: "3306"
+  GW_DB_NAME: ai_gateway_platform
+  GW_DB_USER: gateway
+  GW_DB_PASSWORD: "${GW_DB_PASSWORD:-}"
+  GW_INTERNAL_TOKEN: "${GW_INTERNAL_TOKEN:-}"
+  GW_REDIS_URL: redis://redis:6379/0
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  mysql:
+    <<: *service
+    image: mysql:8.4
+    mem_limit: 720m
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-}"
+      MYSQL_DATABASE: ai_gateway_platform
+      MYSQL_USER: gateway
+      MYSQL_PASSWORD: "${GW_DB_PASSWORD:-}"
+    command: [--innodb-buffer-pool-size=256M, --performance-schema=OFF, --max-connections=100]
+    volumes: ["database:/var/lib/mysql"]
+    healthcheck:
+      test: ['CMD-SHELL', 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h127.0.0.1 -u"$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1"']
+      interval: 8s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+  redis:
+    <<: *service
+    image: redis:7.4-alpine
+    mem_limit: 184m
+    command: [redis-server, --maxmemory, 128mb, --maxmemory-policy, allkeys-lru]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 8s
+      timeout: 3s
+      retries: 8
+  qdrant:
+    <<: *service
+    image: qdrant/qdrant:v1.13.6
+    mem_limit: 400m
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes: ["vectors:/qdrant/storage"]
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/6333; printf 'GET /readyz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; read -r line <&3; [[ $$line == *' 200 '* ]]"]
+      interval: 8s
+      timeout: 4s
+      retries: 12
+  control-plane:
+    <<: *service
+    build: { context: .., dockerfile: deploy/Dockerfile.control-plane }
+    mem_limit: 832m
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+    volumes: ["kb_files:/data/kb_files"]
+    environment:
+      <<: *db
+      SERVER_ADDRESS: 0.0.0.0
+      CONTROL_PORT: "8080"
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+      SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES: '10\..*|172\.(1[6-9]|2[0-9]|3[0-1])\..*|192\.168\..*|127\.0\.0\.1'
+      GW_JDBC_URL: "jdbc:mysql://mysql:3306/ai_gateway_platform?connectionTimeZone=UTC&useAffectedRows=true&allowPublicKeyRetrieval=true"
+      GW_ENGINE_URL: http://ai-engine:8000
+      GW_KB_STORAGE_DIR: /data/kb_files
+      GW_AES_KEY: "${GW_AES_KEY:-}"
+      GW_JWT_KEY: "${GW_JWT_KEY:-}"
+      GW_ADMIN_NAME: admin
+      GW_ADMIN_PASSWORD: "${GW_ADMIN_PASSWORD:-}"
+      GW_DEMO_NAME: demo
+      GW_DEMO_PASSWORD: "${GW_DEMO_PASSWORD:-}"
+      JAVA_TOOL_OPTIONS: -Xms256m -Xmx512m -XX:+UseG1GC -XX:MaxMetaspaceSize=160m
+  mock-upstream:
+    <<: *service
+    build: ./mock-upstream
+    mem_limit: 144m
+    environment:
+      MOCK_TTFT_MS: "${MOCK_TTFT_MS:-150}"
+      MOCK_CHUNK_INTERVAL_MS: "${MOCK_CHUNK_INTERVAL_MS:-25}"
+  ai-engine:
+    <<: *service
+    build: { context: .., dockerfile: deploy/Dockerfile.ai-engine }
+    mem_limit: 480m
+    depends_on:
+      control-plane: { condition: service_healthy }
+      mock-upstream: { condition: service_healthy }
+    volumes: ["kb_files:/data/kb_files:ro"]
+    environment:
+      <<: *db
+      GW_CONTROL_URL: http://control-plane:8080
+      GW_QDRANT_URL: http://qdrant:6333
+      GW_KB_STORAGE_DIR: /data/kb_files
+      GW_UVICORN_WORKERS: "${GW_UVICORN_WORKERS:-1}"
+  nginx:
+    <<: *service
+    build: { context: .., dockerfile: deploy/Dockerfile.web }
+    mem_limit: 64m
+    depends_on:
+      ai-engine: { condition: service_healthy }
+    ports: ["80:80"]
+    # 证书就绪后将 ports 改为 ["80:80", "443:443"]，并挂载证书目录。
+    # volumes: ["/etc/letsencrypt:/etc/letsencrypt:ro"]
+volumes:
+  database:
+  vectors:
+  kb_files:

@@ -1,0 +1,383 @@
+/* 布局从两栏开始。左侧画布、右侧书桌各有自己的宽度单位，坐标不能跨容器复用。
+   先看 .projection 的投影和光屏，再看 holo-signal 的空闲虚抖与离开时的收束。 */
+.desk {
+  position:relative; isolation:isolate; display:grid; min-height:100dvh;
+  grid-template-columns:minmax(480px,47fr) minmax(520px,53fr);
+  background:radial-gradient(ellipse at 10% 8%,#fff3db85,transparent 45%),var(--bg);
+  overflow:clip;
+}
+.darkmode .desk {background:radial-gradient(ellipse at 22% 43%,#11356159,transparent 46%),var(--bg)}
+.desk-head {
+  position:absolute;top:clamp(12px,2.4vh,28px);inset-inline:3.2vw;z-index:2;
+  display:flex;align-items:center;justify-content:space-between;pointer-events:none
+}
+.desk-head .identity,.desk-head .site-tools,.flash span {
+  background:var(--surface);color:var(--ink);border:1px solid var(--line);
+  border-radius:99px;box-shadow:0 5px 22px #1522390c
+}
+.desk-head .identity {font-size:16px;padding:7px 17px 7px 8px;gap:9px}
+/* 胶囊里只有一个按钮，两侧留白保持相同，点击区仍由按钮撑开。 */
+.desk-head .site-tools {pointer-events:auto;padding:5px 6px}
+.desk-head .site-tools button {border-radius:99px}
+
+/* 公益条和阅读区共用一条左边线，插画以原始透明边缘融入页面。 */
+.poster-board {
+  --art-limit:clamp(220px,34vh,390px);
+  width:min(86%,720px);min-width:0;justify-self:center;align-self:center;
+  display:grid;grid-template-columns:100%;gap:clamp(12px,1.8vh,24px);
+  padding-block:clamp(78px,10vh,115px) 3.5vh;
+}
+.bulletin,.poster-title,.poster-nav,.poster-nav button {display:flex;align-items:center}
+.bulletin {
+  gap:10px;background:#123969;color:#fff;padding:9px 16px;border-radius:10px;
+  font-weight:700;letter-spacing:.035em;font-size:clamp(14px,1vw,17px)
+}
+.bulletin svg {color:#ffd46c;width:21px;height:21px;stroke-width:2}
+.bulletin i {flex:1;height:10px;background:repeating-linear-gradient(-57deg,#ffc850 0 5px,transparent 5px 10px);margin:0 8px}
+.bulletin span {white-space:nowrap;color:#ffe09a;font-variant-numeric:tabular-nums}
+.poster-title {flex-direction:column;gap:5px;text-align:center}
+.poster-title span {color:var(--accent);font-size:clamp(14px,1vw,18px);font-weight:700;letter-spacing:.09em}
+.poster-title h2 {font-size:clamp(27px,2.35vw,44px);font-weight:850}
+.poster-art {
+  width:min(100%,calc(var(--art-limit) * 16 / 9));max-height:var(--art-limit);
+  aspect-ratio:16/9;justify-self:center;position:relative;container-type:inline-size;
+  white-space:pre;font:900 1em/1 "Noto Sans SC","Microsoft YaHei",sans-serif;text-rendering:geometricPrecision
+}
+.poster-art img {width:100%;display:block}
+.poster-tag,.poster-plate {position:absolute;display:flex;align-items:center;justify-content:center;isolation:isolate}
+.poster-tag svg {
+  position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;
+  filter:drop-shadow(0 .25cqw .26cqw #203b6124)
+}
+.poster-tag .halo {fill:white;stroke:white}
+.darkmode .poster-tag .halo {fill:#6d87a5;stroke:#6d87a5}
+.poster-tag span {position:relative;line-height:1.15;top:-.025em}
+.poster-tag em {font-style:normal;color:#fff297}
+.poster-plate {flex-direction:column;line-height:1.05}
+.poster-points {list-style:none;margin:0;padding:0;display:grid;gap:clamp(10px,1.6vh,20px)}
+.poster-points li {display:flex;gap:13px;align-items:flex-start}
+.poster-points i {
+  padding:5px 7px;border-radius:9px;color:var(--accent);background:var(--tint);
+  font:700 15px/1.2 var(--mono);border:1px solid var(--line)
+}
+.poster-points strong {font-size:clamp(15px,1.12vw,20px);line-height:1.4}
+.poster-points p {color:var(--muted);font-size:clamp(13px,.97vw,17px);line-height:1.55;margin-top:2px}
+.poster-nav {gap:5px;justify-content:space-between;padding-top:1.6vh;border-top:1px solid var(--line)}
+.poster-nav button {
+  min-height:36px;justify-content:center;gap:4px;padding:6px clamp(5px,.65vw,13px);
+  font-size:clamp(12px,.94vw,16px);white-space:nowrap;border-radius:9px;color:var(--muted)
+}
+.poster-nav button:hover,.poster-nav button:focus-visible {color:var(--accent);background:var(--tint)}
+.poster-nav [aria-current=true],.poster-nav [aria-current=true]:hover {color:#fff;background:var(--accent-btn)}
+.poster-nav .poster-pause {color:var(--accent);border:1px solid var(--line);background:var(--surface)}
+
+/* 进度条本身就是轮播时钟。不要另设 interval，否则读到一半暂停再恢复会多等一整期。 */
+.bulletin {position:relative;overflow:hidden}
+.poster-progress {
+  position:absolute;inset:auto 0 0;height:3px;pointer-events:none;
+  background:linear-gradient(90deg,#ffc14c,#ffe199 52%,#85e6ff);
+  transform-origin:left;animation:poster-time 6.5s linear both
+}
+@keyframes poster-time {from{transform:scaleX(0)}to{transform:scaleX(1)}}
+
+/* 同一格自动取最高文案的高度。仅窗口裁去两侧滑出的部分，不动页面和导航。 */
+.poster-window {display:grid;grid-template-columns:100%;row-gap:inherit;overflow:clip;overflow-clip-margin:min(20px,3vw)}
+.poster-sheet {
+  grid-area:1/1;display:grid;grid-template-columns:100%;grid-template-rows:auto auto 1fr;
+  row-gap:inherit;min-width:0;visibility:hidden;pointer-events:none
+}
+.poster-sheet.is-current {visibility:visible;pointer-events:auto}
+.poster-next {--in-x:26px;--out-x:-22px}
+.poster-prev {--in-x:-26px;--out-x:22px}
+/* 先让旧字退完，再显示下一张，防止两期标题在中间帧叠成重影。 */
+.is-leaving.poster-sheet {animation:poster-out .15s ease-in-out}
+.is-entering.poster-sheet {animation:poster-in .32s .15s cubic-bezier(.22,1,.36,1) backwards}
+.is-entering .poster-tag {animation:poster-pop .31s calc(.17s + var(--order) * 60ms) cubic-bezier(.24,1.6,.42,1) backwards}
+.is-entering .poster-points li {animation:poster-lift .28s calc(.19s + var(--order) * 35ms) cubic-bezier(.22,1,.36,1) backwards}
+@keyframes poster-out {
+  from {visibility:visible;opacity:1;transform:translateX(0)}
+  to {visibility:visible;opacity:0;transform:translateX(var(--out-x))}
+}
+@keyframes poster-in {from{opacity:0;transform:translateX(var(--in-x))}to{opacity:1;transform:translateX(0)}}
+@keyframes poster-pop {from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}
+@keyframes poster-lift {from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+
+/* 图层共用 58:45，object-fit 只从 2560 原图左右各去掉 352px。
+   柔边止于空白处，保留右侧尾鳍。登录卡的水平范围限制在桌宠和杯子之间。 */
+.desk-stage {
+  position:relative;container-type:inline-size;align-self:start;justify-self:center;
+  width:min(100%,104dvh);margin-top:clamp(0px,calc(100dvh - 21.4vw - 445px),12dvh);
+  padding-bottom:18px;
+}
+.desk-plane {
+  position:absolute;inset:0 0 auto;aspect-ratio:58/45;pointer-events:none;
+  --cx:49.952%;--cy:72.485%;transform-origin:var(--cx) var(--cy);
+  mask-image:linear-gradient(transparent,#0003 3%,#000 11%,#000 92%,transparent),
+    linear-gradient(90deg,transparent,#000 7%);
+  mask-composite:intersect
+}
+.darkmode .desk-stage::before {
+  content:"";position:absolute;inset:-7% -5% auto -8%;aspect-ratio:58/45;pointer-events:none;
+  background:radial-gradient(ellipse at 65% 48%,#bacbe7a3 24%,#859abd61 52%,transparent 72%)
+}
+.darkmode .desk-plane {
+  mask-image:linear-gradient(transparent,#0007 6%,#000 15%,#000 89%,transparent),
+    linear-gradient(90deg,transparent,#000b 6%,#000 14%),
+    radial-gradient(ellipse 77% 68% at 57% 52%,#000 58%,#0008 82%,transparent 100%)
+}
+.desk-plane :is(img,video,canvas) {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center}
+.darkmode .desk-plane :is(img,video,canvas) {filter:brightness(.73) contrast(1.06) saturate(.9)}
+.desk-plane :is(video,canvas),.desk-tap {opacity:0;transition:opacity .16s ease-out}
+.desk-plane .live,.cam-tap .desk-tap,.cam-dive .desk-tap {opacity:1}
+/* 玻璃光屏沿用书桌的中心线。颜色只在投影内切换，保证半透底上的小字和状态点都有足够反差。 */
+.projection {
+  position:relative;isolation:isolate;margin:40.2cqw auto 0;width:min(368px,100%);max-width:max(300px,43.2cqw);
+  --echo:rgba(200,247,255,.18);
+  --body:#06203f;--strong:#041e40;--status:#032944;--ice:#062b50;--dot:#004b48;
+  --stroke:#009bdd;--glow:0 174 246;--shine:#03aaea;--sweep:255 255 255;
+  --lines:rgba(0,115,181,.062);--fog:rgba(176,234,255,.58);--blur:6px;--sat:1.2;
+  --field:rgba(238,253,255,.63);--fieldline:#159ed6af;--fieldtext:#051e44;--hint:#244666;
+  --secondary:#05396a;--secondbg:rgba(203,246,255,.55);--secondedge:#0084c7cc;
+  --typeglow:0 0 7px #e1ffffc9;
+  --chip:#0875b3;--title:#021633;--flare:white;
+  --shadow:0 14px 22px #044c7c1f;
+}
+.darkmode .projection {
+  --echo:rgba(2,19,38,.23);
+  --body:#ecfaff;--strong:#f5ffff;--status:#88ffef;--ice:#b3f8ff;--dot:#76ffdf;
+  --stroke:#78edff;--glow:31 212 255;--shine:#8ffcff;--sweep:156 248 255;
+  --lines:rgba(121,237,255,.055);--fog:rgba(5,26,53,.778);--blur:8px;--sat:1.25;
+  --field:rgba(3,29,56,.56);--fieldline:#55daff99;--fieldtext:#f3ffff;--hint:#c0e8f9;
+  --secondary:#c3fbff;--secondbg:rgba(3,54,84,.48);--secondedge:#64eaffbf;
+  --typeglow:0 0 9px #3ce1ff60;
+  --chip:#77ebff;--title:#ffffff;--flare:#e8ffff;
+  --shadow:0 12px 28px #00244833;
+}
+
+.projection-light {position:absolute;inset:0;z-index:-1;pointer-events:none}
+.projection-light i {position:absolute;display:block}
+/* 只从底缘向上散光。光丝使用 SVG 渐变，卡片两侧不画实心面。 */
+.beam-cone {
+  inset:auto -3% -43px;height:92px;clip-path:none;pointer-events:none;
+  background:radial-gradient(ellipse 52% 47% at 50% 93%,#c7ffffed 0%,#53eeffb3 22%,#00b5ff73 53%,transparent 88%),
+   radial-gradient(ellipse 39% 106% at 50% 100%,rgb(6 198 255/.67),transparent 87%);
+  filter:blur(5px)
+}
+.beam-source {
+  inset:auto 20% -37px;height:3px;border-radius:100%;
+  background:linear-gradient(90deg,transparent,#19d9ff 13%,white 40% 60%,#19d9ff 87%,transparent);
+  box-shadow:0 0 4px #3ee2ff,0 0 9px #00adff,0 -6px 21px #00bfff
+}
+.beam-source::before {
+  content:"";position:absolute;inset:-4px -18%;border:0;border-radius:50%;box-shadow:0 6px 11px #1288c039;
+  background:radial-gradient(ellipse at 50% 50%,#7efaffb5,transparent 71%)
+}
+.beam-fibers {position:absolute;left:0;bottom:-44px;width:100%;height:86px;overflow:visible;stroke:none;fill:none;filter:drop-shadow(0 0 2.4px #00baff)}
+.beam-fibers path {stroke-width:.85px;stroke:url(#thread-shine);stroke-linecap:round}
+.beam-fibers .arc {stroke:rgba(15,176,232,.42);stroke-width:.8px}
+.beam-fibers circle {fill:#c2ffff;stroke:#40deff85;stroke-width:.45}
+
+/* 扫描纹和反光层铺在文字下方，上下棱线各由 1px 边框和 1px 高光组成。 */
+.desk .signin {
+  position:relative;padding:21px 24px;
+  color:var(--body);border-radius:13px;border:1px solid var(--stroke);
+  background:var(--fog);
+  backdrop-filter:blur(var(--blur)) saturate(var(--sat));
+  --card-shadow:inset 0 0 0 1px #cbffff63,inset 0 1px 20px rgb(var(--glow)/.19),
+   0 0 2px var(--stroke), 0 0 19px rgb(var(--glow)/.38),var(--shadow);
+  box-shadow:var(--card-shadow)
+}
+.desk .signin::before {
+  content:"";position:absolute;inset:0;z-index:0;border-radius:12px;
+  background:
+    repeating-linear-gradient(0deg,var(--lines) 0px 1px,transparent 1px 3px),
+    linear-gradient(113deg,transparent 0 39%,rgb(var(--sweep)/.058) 45%,rgb(var(--sweep)/.11) 45.3%,rgb(var(--sweep)/.025) 59%,transparent 59.3%),
+    linear-gradient(0deg,transparent 20%,rgb(var(--sweep)/.065) 23.5%,rgb(var(--sweep)/.015) 23.9%,transparent 31%),
+    radial-gradient(ellipse at 100% 0%,rgb(var(--glow)/.12),transparent 48%);
+  pointer-events:none
+}
+.desk .signin::after {
+  content:"";position:absolute;pointer-events:none;inset:-1px 4% auto;height:1px;filter:drop-shadow(0 0 3px var(--shine));
+  background:linear-gradient(90deg,transparent,var(--flare) 15%,var(--stroke) 44%,var(--flare) 56%,transparent)
+}
+.desk .signin :is(.eyebrow,h1,form,.sandbox-note) {position:relative}
+.projection-corner {
+  position:absolute;pointer-events:none;width:16px;height:16px;top:5px;left:5px;border-radius:8px 0 0;
+  border:solid var(--shine);border-width:2px 0 0 2px;
+  filter:drop-shadow(0 0 3px rgb(var(--glow)/.79));
+}
+.projection-corner:nth-child(even) {left:auto;right:5px;scale:-1 1}
+.projection-corner:nth-child(n+3) {top:auto;bottom:5px;transform:scaleY(-1)}
+.projection-corner::after {content:"";height:2px;width:2px;position:absolute;background:var(--chip);left:4px;top:4px}
+.hud-edge {position:absolute;pointer-events:none;inset:0;border-radius:inherit;z-index:1;
+  background:
+   repeating-linear-gradient(115deg,var(--chip) 0px 3px,transparent 3px 6px) no-repeat center 5px / 32px 3px,
+   linear-gradient(transparent,var(--flare),transparent) no-repeat left center / 1px 54%,
+   linear-gradient(transparent,var(--flare),transparent) no-repeat right center / 1px 54%,
+   linear-gradient(90deg,transparent,var(--flare),transparent) no-repeat center bottom / 90% 1px;
+}
+.hud-edge::before,.hud-edge::after {
+  content:"";height:50px;width:3px;position:absolute;left:3px;top:42%;opacity:.84;
+  background:linear-gradient(var(--shine) 0 9%, transparent 9% 16%,var(--shine) 16% 80%,transparent 80% 87%,var(--shine) 87%);
+  filter:drop-shadow(0 0 3px var(--shine))
+}
+.hud-edge::after{left:auto;right:3px}
+.desk .eyebrow {
+  display:flex;margin-bottom:6px;font-size:11px;white-space:nowrap;
+  color:var(--ice);text-shadow:var(--ghost,var(--typeglow))}
+.desk .eyebrow::before {background:var(--shine);box-shadow:0 0 8px rgb(var(--glow)/.8)}
+.projection-status {
+  margin-left:auto;font:700 11px/1.2 "Microsoft YaHei",sans-serif;letter-spacing:.04em;
+  color:var(--status);text-shadow:var(--typeglow)}
+.projection-status i {font-style:normal;color:var(--dot);text-shadow:0 0 6px currentColor}
+.desk .signin h1 {font-size:25px;color:var(--title);text-shadow:var(--ghost,var(--typeglow));letter-spacing:.005em}
+.desk .signin form {margin-top:14px;gap:10px}
+.desk .signin .error {padding:4px 7px;margin:0;font-size:13px}
+.desk .signin label {gap:4px;line-height:1.35;color:var(--body);position:relative}
+.desk .signin label svg {
+  position:absolute;left:12px;bottom:11px;width:17px;height:17px;stroke-width:1.65;
+  color:var(--ice);filter:drop-shadow(0 0 3px rgb(var(--glow)/.58));pointer-events:none
+}
+.desk .signin input,.desk .signin button {min-height:39px;padding:7px 11px}
+.desk .signin input {
+  background:var(--field);color:var(--fieldtext);border-color:var(--fieldline);padding-left:39px;
+  border-radius:7px;box-shadow:var(--field-ghost,inset 0 0 9px rgb(var(--glow)/.12),0 0 6px rgb(var(--glow)/.1));
+}
+.desk .signin input::placeholder {color:var(--hint);opacity:1}
+.desk .signin :is(input,button):focus-visible {outline:2px solid var(--ice);outline-offset:2px}
+.desk .signin .el-button--primary {
+  margin-top:3px;
+  color:white;background-color:#0648ba;
+  background-image:linear-gradient(90deg,rgba(0,159,255,.26),transparent 40% 60%,rgba(0,159,255,.26)),
+  linear-gradient(0deg,transparent,#3b91ff38);
+  border:1px solid #84edff;border-radius:7px;
+  box-shadow:0 0 0 1px #0075df88,0 0 14px #00b8ffe3,inset 0 0 11px #23d8ff80;
+  text-shadow:var(--ghost,0 0 6px #55bdff);font-weight:700
+}
+.desk .signin .try-demo {
+  color:var(--secondary);background:var(--secondbg);border:1px solid var(--secondedge);border-radius:7px;
+  box-shadow:inset 0 0 9px rgb(var(--glow)/.14),0 0 7px rgb(var(--glow)/.16);text-shadow:var(--ghost,var(--typeglow))
+}
+.desk .sandbox-note {background:none;padding:0;margin-top:12px;font-size:12px;line-height:1.55;color:var(--body)}
+.desk .sandbox-note strong {margin-bottom:2px;color:var(--strong);text-shadow:var(--typeglow)}
+
+/* 用同一条时间线切换色散、两道闪线和位移。进入交互时直接撤掉动画，不能把用户停在重影帧。
+   请求开始就停掉虚抖，防止按钮变为禁用、短暂失焦后又开始抖。 */
+/* 闪线即使全透明也会计入滚动宽度，两端都要收在卡内。 */
+.holo-flaw {
+  pointer-events:none;position:absolute;height:1px;left:0;width:calc(84% - 6px);top:18.9%;z-index:4;opacity:var(--flash,0);
+  background:linear-gradient(90deg,transparent 0%,#2bf3ff 8%,white 16% 32%,transparent 32.1% 35%,#9afaff 37%,#32eeff 55%,transparent 77%,#8cffff 90%,transparent);
+  filter:drop-shadow(0 1px 1px #19ccff)}
+.holo-flaw:last-child {width:calc(74% - 4px);left:auto;right:0;top:67.25%;scale:-1 1}
+.holo-flaw::before {content:"";position:absolute;top:2px;left:12px;width:32%;height:1px;
+  background:linear-gradient(90deg,#ff8bc99c,transparent);box-shadow:85px 1px #83f4ff49}
+.holo-flaw::after {content:"";position:absolute;top:-2px;left:1px;width:21%;height:3px;
+  background:linear-gradient(90deg,#0099ffd6,#5dfbffa6,transparent)}
+@media (min-width:1024px) and (prefers-reduced-motion:no-preference) {
+  .cam-ready.motion .projection:not(:hover,:focus-within,[aria-busy=true]) .signin {
+    animation:holo-signal 6s linear infinite
+  }
+  .cam-ready.motion .projection:not(:hover,:focus-within,[aria-busy=true]) .projection-light::before {
+    content:"";position:absolute;inset:1px -1px 1px 3px;border-radius:12px;
+    animation:holo-echo 6s linear infinite
+  }
+}
+@keyframes holo-signal {
+  0%,96.667%,100% {transform:none;opacity:1;box-shadow:var(--card-shadow);--flash:0;--ghost:initial;--field-ghost:initial}
+  97.6%,99.067% {transform:translateX(-.5px);opacity:.95}
+  98.333% {
+    transform:translateX(2px);opacity:.88;--flash:1;
+    --ghost:-1.35px 0 #00dfffa1,1.2px 0 #ff68cf8c,var(--typeglow);
+    --field-ghost:-1px 0 #15ebffa6,1px 0 #ec79bb8a;
+    box-shadow:inset 0 0 15px rgb(var(--glow)/.26),-2px 0 1px #06ebffb5,2px 0 1px #f276d3a8,0 0 24px rgb(var(--glow)/.78)
+  }
+}
+/* 峰值时补一层浅色滤光，透明度下降时仍能看清文字。 */
+@keyframes holo-echo {
+  0%,96.667%,100% {background:transparent;backdrop-filter:none}
+  98.333% {background:var(--echo);backdrop-filter:blur(4px) saturate(1.2)}
+}
+
+.steam {display:none;position:absolute;left:80.607%;top:81.53%}
+@media (min-width:1024px) { .cam-ready.motion .steam {display:block} }
+.steam svg {position:absolute;bottom:0;translate:-50%;width:4.3cqw;height:5.375cqw;overflow:visible;filter:blur(1.3px)}
+.steam path {stroke:white;stroke-width:3;stroke-dasharray:54 140;animation:desk-cup 3.8s ease-out infinite}
+.steam path:nth-child(2) {animation-delay:-2.6s}
+.steam path:last-child {animation-delay:-1.3s}
+@keyframes desk-cup {from{stroke-dashoffset:54;opacity:0}32%{opacity:.75}to{stroke-dashoffset:-94;opacity:0}}
+
+/* 入场幕允许穿透点击。成功后先回到底图，再从同一屏幕中心点亮和推进。 */
+.desk[data-entered="0"]::after {
+  content:"";position:absolute;inset:0;z-index:4;pointer-events:none;
+  background:radial-gradient(ellipse at 23% 12%,var(--tint),transparent 74%),var(--bg)
+}
+.desk[data-entry=opening]::after {animation:desk-clear .48s ease-out both}
+@keyframes desk-clear {to{opacity:0}}
+.desk:not(.cam-ready) :is(.desk-head,.poster-board) {opacity:0;transition:opacity .16s}
+/* 收束始终在外层做。浏览器取消内层关键帧动画时，不能吞掉外层和光锥的 160ms 过渡。 */
+.desk:not(.cam-ready) :is(.projection-fold,.projection-light) {
+  opacity:0;transform:translateY(14px) scale(.92);
+  transition:transform .16s cubic-bezier(.32,0,.65,1),opacity .16s ease-in
+}
+.pulse {position:absolute;top:var(--cy);left:var(--cx)}
+.pulse i,.pulse em {position:absolute;translate:-50% -50%;display:block;width:9cqw;aspect-ratio:1}
+.pulse i {border:.15cqw solid #e1fbff;border-radius:100%;box-shadow:0 0 1cqw #7bd8ff,inset 0 0 1cqw #59c9ff;animation:desk-wave 1s .14s both}
+.pulse i+i {animation-delay:.36s}
+.pulse em {background:#fff;clip-path:polygon(50% 0,54% 42%,60% 46%,100% 50%,60% 54%,54% 58%,50% 100%,46% 58%,40% 54%,0 50%,40% 46%,46% 42%);animation:desk-star 1.1s .15s both}
+.flash {position:fixed;inset:0;z-index:3;display:flex;align-items:start;justify-content:center;padding-top:6vh}
+.flash span {padding:10px 22px;animation:desk-appear .4s}
+.flash:after {content:"";position:absolute;inset:0;background:radial-gradient(circle at 70% 55%,#fff,#f2faff 52%,#d4ebff);opacity:0}
+.cam-dive .desk-plane {transform:translate(-23.5vw,-12%) scale(4);transition:transform .56s ease-in}
+.cam-dive .flash:after {animation:desk-appear .51s ease-in both}
+@keyframes desk-wave {from{scale:.16;opacity:0}28%{opacity:1}to{scale:2.4;opacity:0}}
+@keyframes desk-star {from{scale:.1;opacity:0}44%{scale:1;opacity:1}to{scale:1.8;opacity:.6}}
+@keyframes desk-appear {from{opacity:0}to{opacity:1}}
+
+/* 紧凑桌面先让出留白。平板和手机把表单排在科普前，避免把画布压扁。 */
+@media (min-width:1281px) and (min-height:850px) {
+  .poster-points {min-height:min(23vh,230px);align-content:space-between}
+}
+@media (min-width:1024px) and (max-width:1280px) {
+  .poster-board {width:91%}
+  .poster-nav button {padding-inline:4px}
+}
+@media (min-width:1024px) and (max-height:820px) {
+  .poster-board {padding-block:70px 15px;gap:10px}
+  .poster-points {gap:8px}
+  .poster-title h2 {font-size:28px}
+  .desk .signin {padding:15px 20px}
+  .desk .signin form {gap:7px;margin-top:9px}
+}
+@media (max-width:1023px) {
+  .desk {display:flex;flex-direction:column;align-items:center;gap:0}
+  .desk-head {position:relative;inset:auto;width:93%;padding:12px 0}
+  .desk-stage {width:min(100%,580px);margin:0 auto;order:1}
+  .projection {width:min(368px,93%);max-width:none;margin-top:43cqw}
+  .projection-light,.holo-flaw {display:none}
+  .desk .signin input {font-size:16px}
+  .poster-board {order:2;width:min(92%,620px);padding:26px 0 36px;gap:18px}
+  .poster-nav {flex-wrap:wrap}
+  .desk .steam {display:none}
+  .cam-dive .desk-plane {transform:translateY(15%) scale(4)}
+}
+@media (max-width:620px) {
+  .desk-head .identity {font-size:0;gap:0;padding:5px}
+  .desk-head .site-tools {margin-left:auto}
+  .poster-title h2 {font-size:clamp(21px,6.4vw,28px)}
+  .bulletin {font-size:12px;gap:6px;padding:9px}
+  .bulletin i {margin:0 2px}
+  .poster-points li {gap:9px}
+  .poster-nav {display:grid;grid-template-columns:repeat(4,1fr);gap:7px 2px}
+  .poster-nav button {padding:7px 2px;min-height:40px}
+  .poster-nav button:first-child {grid-row:2;grid-column:1}
+  .poster-nav button:nth-child(6) {grid-row:2;grid-column:4}
+  .poster-nav .poster-pause {grid-column:2/4}
+}
+@media (max-width:355px) {
+  .desk .signin {padding-inline:16px}
+  .desk .eyebrow {gap:5px;font-size:10px;letter-spacing:.07em}
+}
+@media (prefers-reduced-motion:reduce) {
+  .poster-progress {display:none}
+  .desk *,.desk *::after {transition:none!important;animation:none!important}
+}

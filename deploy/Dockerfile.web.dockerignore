@@ -1,0 +1,9 @@
+# 只发送当前服务的构建依赖。
+# 本地缓存、原图和私密运行目录不进入构建上下文。
+**
+!web/package*.json
+!web/src/**
+!web/vite.config.js
+!web/index.html
+!deploy/nginx/nginx.conf
+**/__pycache__

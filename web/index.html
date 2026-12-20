@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- 入口先给页面铺上正确的底色，避免加载组件时闪白。主题切换与保存由 theme.js 接手。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#F7F6F2">
+    <link rel="icon" href="data:,">
+    <title>xiaojingyu AI Gateway</title>
+    <style>html{background:#f7f6f2}html.darkmode{background:#0b1019}</style>
+    <script>
+      for (const area of ["sessionStorage","localStorage"]) {
+        try {
+          const value = window[area].getItem("xjy.dark");
+          if (value === null) continue;
+          document.documentElement.classList.toggle("darkmode", value === "1");
+          break;
+        } catch {}
+      }
+    </script>
+  </head>
+  <body style="margin:0">
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

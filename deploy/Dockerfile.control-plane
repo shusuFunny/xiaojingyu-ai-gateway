@@ -1,0 +1,16 @@
+# 用项目固定的 Maven Wrapper 构建控制面，只复制可执行包到运行镜像。
+# 集成测试另接隔离库运行，镜像构建期间不能访问生产数据库。
+FROM eclipse-temurin:17-jdk-jammy AS build
+WORKDIR /src
+COPY control-plane/.mvn/ .mvn/
+COPY control-plane/mvnw control-plane/pom.xml ./
+COPY control-plane/src/ src/
+RUN sed -i 's/\r$//' mvnw && sh mvnw -B -DskipTests package && cp target/*.jar /service.jar
+
+FROM eclipse-temurin:17-jre-jammy
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+WORKDIR /service
+COPY --from=build /service.jar .
+ENV SERVER_ADDRESS=0.0.0.0 CONTROL_PORT=8080
+HEALTHCHECK --interval=8s --timeout=4s --start-period=65s --retries=10 CMD curl -fsS "http://127.0.0.1:$CONTROL_PORT/healthz" || exit 1
+ENTRYPOINT ["java","-jar","service.jar"]

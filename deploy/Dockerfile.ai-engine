@@ -1,0 +1,13 @@
+# Linux 直接解析 requirements.txt，避免带入 Windows 本地锁文件及虚拟环境。
+# 入口脚本等控制面迁移完毕，再启动引擎自己的迁移和服务。
+FROM python:3.14-slim
+WORKDIR /engine
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY ai-engine/requirements.txt .
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+COPY ai-engine/gateway/ gateway/
+COPY ai-engine/migrations/ migrations/
+COPY ai-engine/alembic.ini deploy/engine-entrypoint.sh ./
+RUN sed -i 's/\r$//' engine-entrypoint.sh
+HEALTHCHECK --interval=8s --timeout=5s --start-period=45s --retries=10 CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=4)"
+ENTRYPOINT ["sh","engine-entrypoint.sh"]

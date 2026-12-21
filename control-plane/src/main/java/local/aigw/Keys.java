@@ -1,5 +1,5 @@
 // 前台在这里管理自己的 API Key，引擎也通过这里验证 Key 和登记用量。
-// 沿 verify 看请求能用哪把 Key，再读 usage 看同一次调用如何只扣一次额度。
+// 沿 verify 看余额如何进入验证缓存，再读 usage 看用量和钱包如何一起记账且不重复扣费。
 package local.aigw;
 
 import static local.aigw.Data.*;
@@ -16,15 +16,24 @@ class Keys {
   final Data d;
   final Access access;
   final TransactionTemplate tx;
+  private final Pricing pricing;
 
-  Keys(Data d, Access access, TransactionTemplate tx) {
+  Keys(Data d, Access access, TransactionTemplate tx, Pricing pricing) {
     this.d = d;
     this.access = access;
     this.tx = tx;
+    this.pricing = pricing;
   }
 
   private String cache(Map<String, Object> key) {
     return access.prefix + "key:v1:" + key.get("key_hash");
+  }
+
+  // 禁用、扣费和入账都持有当前实例锁直到提交。删缓存抛错时让数据库事务一起回滚。
+  void clearUserCache(long owner) {
+    var caches = d.db.queryForList("select key_hash from api_keys where user_id=?", owner)
+        .stream().map(this::cache).toList();
+    if (!caches.isEmpty()) access.redis.delete(caches);
   }
 
   private Map<String, Object> byId(long id) {
@@ -47,6 +56,8 @@ class Keys {
     out.remove("key_hash");
     out.put("allowed_models", d.decode(out.remove("allowed_models_json")));
     out.put("enabled", enabled(k.get("enabled")));
+    // 单笔金额能安全传给浏览器，累计金额超过 JS 安全整数后改传十进制文本。
+    out.put("spent_micros", browserMicros(num(k, "spent_micros")));
     return out;
   }
 
@@ -147,7 +158,7 @@ class Keys {
       k = verifiedBearer(b.path("key_hash").asText());
     } else {
       long owner = number(b, "user_id", 0, 1, Long.MAX_VALUE);
-      d.account(owner);
+      var user = d.account(owner);
       k =
           b.has("api_key_id")
               ? d.one(
@@ -160,6 +171,7 @@ class Keys {
                       + " order by id desc limit 1",
                   owner);
       if (k == null) throw new Fault(403, "NO_ACTIVE_API_KEY");
+      k.put("balance_micros", num(user, "balance_micros"));
     }
     var metadata = view(k);
     metadata.put("api_key_id", metadata.remove("id"));
@@ -169,6 +181,7 @@ class Keys {
             Set.of(
                 "api_key_id",
                 "user_id",
+                "balance_micros",
                 "key_prefix",
                 "enabled",
                 "allowed_models",
@@ -186,13 +199,14 @@ class Keys {
     var key = d.one("select * from api_keys where key_hash=?", hash);
     if (key == null || !enabled(key.get("enabled")) || key.get("revoked_at") != null)
       throw new Fault(401, "INVALID_API_KEY");
-    d.account(num(key, "user_id"));
+    var user = d.account(num(key, "user_id"));
+    key.put("balance_micros", num(user, "balance_micros"));
     return key;
   }
 
   // 引擎用同一个 request_id 重试结算时，已有流水决定这次是重复报告还是数据冲突。
   @PostMapping("/internal/usage/report")
-  synchronized Object usage(HttpServletRequest r, @RequestBody JsonNode b) {
+  synchronized Map<String, Object> usage(HttpServletRequest r, @RequestBody JsonNode b) {
     access.internal(r);
     String req = field(b, "request_id", null, 64),
         model = field(b, "model", null, 100),
@@ -203,44 +217,60 @@ class Keys {
         c = number(b, "completion_tokens", -1, 0, Integer.MAX_VALUE),
         total = number(b, "total_tokens", -1, 0, Integer.MAX_VALUE);
     if (id <= 0 || p < 0 || c < 0 || total < 0) throw new Fault(400, "INVALID_USAGE");
-    boolean duplicate =
-        tx.execute(
-            status -> {
-              // 事务先锁 Key 行，再按请求号锁流水；并发结算在核对旧记录前要等前一笔提交。
-              var key = d.one("select id from api_keys where id=? for update", id);
-              if (key == null) throw new Fault(404, "KEY_NOT_FOUND");
-              var existing =
-                  d.one("select * from quota_ledgers where request_id=? for update", req);
-              if (existing != null) {
-                // 同一请求号只有用量、模型、状态和 Key 都吻合才算重试，内容不同返回 409。
-                if (id != num(existing, "api_key_id")
-                    || !model.equals(existing.get("model"))
-                    || p != num(existing, "prompt_tokens")
-                    || c != num(existing, "completion_tokens")
-                    || total != num(existing, "total_tokens")
-                    || !state.equals(existing.get("status")))
-                  throw new Fault(409, "IDEMPOTENCY_CONFLICT");
-                return true;
-              }
-              // 只有成功且用量大于零才写流水；增加累计用量与写流水在同一事务内完成。
-              if (!"SUCCESS".equals(state) || total == 0) return false;
-              d.db.update(
-                  "insert into"
-                      + " quota_ledgers(api_key_id,request_id,model,prompt_tokens,completion_tokens,total_tokens,status)"
-                      + " values(?,?,?,?,?,?,?)",
-                  id,
-                  req,
-                  model,
-                  p,
-                  c,
-                  total,
-                  state);
-              d.db.update("update api_keys set used_tokens=used_tokens+? where id=?", total, id);
-              return false;
-            });
-    var key = byId(id);
-    if (num(key, "used_tokens") >= num(key, "quota_tokens")) access.redis.delete(cache(key));
-    return Map.of(
-        "deduplicated", duplicate, "charged", "SUCCESS".equals(state) && total > 0 && !duplicate);
+    // 先普通读确定锁谁，不能先锁 Key 再回头等用户锁。
+    var ownerRow = d.one("select user_id from api_keys where id=?", id);
+    if (ownerRow == null) throw new Fault(404, "KEY_NOT_FOUND");
+    long owner = num(ownerRow, "user_id");
+    return tx.execute(status -> {
+      // 在途请求仍需记账，即使账号已停用。锁序固定为用户、Key、请求流水。
+      long balance = Wallet.lockUser(d, owner);
+      var key = d.one(
+          "select user_id,used_tokens,quota_tokens from api_keys where id=? for update", id);
+      if (key == null || num(key, "user_id") != owner) throw new Fault(404, "KEY_NOT_FOUND");
+      var existing =
+          d.one("select * from quota_ledgers where request_id=? for update", req);
+      if (existing != null) {
+        // 同一请求号只有用量、模型、状态和 Key 都吻合才算重试，内容不同返回 409。
+        if (id != num(existing, "api_key_id")
+            || !model.equals(existing.get("model"))
+            || p != num(existing, "prompt_tokens")
+            || c != num(existing, "completion_tokens")
+            || total != num(existing, "total_tokens")
+            || !state.equals(existing.get("status")))
+          throw new Fault(409, "IDEMPOTENCY_CONFLICT");
+        // 先判重再查价，补偿重试不能套用管理员刚改过的价格或会员折扣。
+        return Pricing.Charge.fromLedger(existing).report(true, false);
+      }
+      if (!"SUCCESS".equals(state) || total == 0)
+        return Pricing.Charge.ZERO.report(false, false);
+      // 入站才检查正余额。并发在途即便扣成负数也要如实结算，零元只计用量。
+      var charge = pricing.quote(owner, model, p, c);
+      boolean billed = charge.cost() > 0;
+      long after = billed
+          ? Wallet.post(d, owner, balance, -charge.cost(), "USAGE_DEBIT", "USAGE", req, model)
+          : balance;
+      d.db.update(
+          "insert into quota_ledgers(api_key_id,request_id,model,prompt_tokens,"
+              + "completion_tokens,total_tokens,status,official_cost_micros,cost_micros,"
+              + "saved_micros,effective_discount_bps,billed_wallet) values(?,?,?,?,?,?,?,?,?,?,?,?)",
+          id,
+          req,
+          model,
+          p,
+          c,
+          total,
+          state,
+          charge.official(),
+          charge.cost(),
+          charge.saved(),
+          charge.discount(),
+          billed);
+      d.db.update(
+          "update api_keys set used_tokens=used_tokens+?,spent_micros=spent_micros+? where id=?",
+          total, charge.cost(), id);
+      if ((billed && after <= 0) || num(key, "used_tokens") + total >= num(key, "quota_tokens"))
+        clearUserCache(owner);
+      return charge.report(false, true);
+    });
   }
 }

@@ -1,5 +1,5 @@
-// 对话页和接入示例共用这份请求格式。网页使用会话选 Key，代码示例只使用占位符。
-// 这里仅复制角色与正文，防止把界面上的计时或用量标签发给上游。
+// 对话页和接入指南共用这里的请求格式与示例地址，代码示例只使用密钥占位符。
+// 从 chatBody 看怎样只复制角色与正文，防止把界面上的计时或用量标签发给上游。
 export function chatBody({model, system="", history=[], prompt, temperature, maxTokens, stream=false}) {
   const messages = history.filter(m=>m.content).map(({role,content})=>({role,content}));
   if (system.trim()) messages.unshift({role:"system",content:system.trim()});
@@ -11,8 +11,11 @@ export function chatBody({model, system="", history=[], prompt, temperature, max
   };
 }
 
-export const baseUrl = (globalThis.location?.origin ?? "") + "/v1";
-const placeholder = "sk-aigw-YOUR_API_KEY";
+// 示例自动跟随当前站点，两个接口始终从同源根路径进入，MCP 也不经过 /v1。
+const origin = globalThis.location?.origin ?? "";
+export const baseUrl = origin + "/v1";
+export const mcpUrl = origin + "/mcp";
+export const placeholder = "sk-aigw-YOUR_API_KEY";
 // JSON 处理换行和双引号。外层 shell 的单引号还要先结束引号、转义、再重新打开。
 function shellString(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'";

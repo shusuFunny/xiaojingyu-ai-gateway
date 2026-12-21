@@ -1,5 +1,5 @@
 # 这里描述 Alembic 管理的引擎表，包括计费日志、知识库切片和助手线程。
-# agent_threads 和 agent_runs 供回放使用，另外两张助手表保存 LangGraph 的恢复状态。
+# logs 保存控制面结算时的原价、实付、节省和折扣，daily 供按天查用量和账单。
 import sqlalchemy as sa
 from sqlalchemy.dialects.mysql import DATETIME, MEDIUMBLOB, MEDIUMTEXT
 
@@ -23,6 +23,11 @@ logs = sa.Table(
     sa.Column("prompt_tokens", sa.Integer, nullable=False),
     sa.Column("completion_tokens", sa.Integer, nullable=False),
     sa.Column("total_tokens", sa.Integer, nullable=False),
+    # 没有计费的请求也要有确定的快照，10000 表示按原价，不能误读为限时免费。
+    sa.Column("official_cost_micros", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+    sa.Column("cost_micros", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+    sa.Column("saved_micros", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+    sa.Column("effective_discount_bps", sa.Integer, nullable=False, server_default=sa.text("10000")),
     sa.Column("error_code", sa.String(64)),
     sa.Column("error_message", sa.String(500)),
     sa.Column("created_at", DATETIME(fsp=6), nullable=False),
@@ -43,6 +48,10 @@ daily = sa.Table(
             "ttft_sum_ms",
             "ttft_count",
         ]
+    ),
+    *(
+        sa.Column(n, sa.BigInteger, nullable=False, server_default=sa.text("0"))
+        for n in ("prompt_tokens", "completion_tokens", "cost_micros", "saved_micros")
     ),
 )
 

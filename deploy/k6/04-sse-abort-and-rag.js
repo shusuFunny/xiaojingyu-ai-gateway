@@ -1,5 +1,5 @@
 // 用独占 BENCH_KEY 串行发送四种请求。慢流超过一秒，客户端超时只负责触发断开。
-// 通过管理员只读日志确认两次成功、一次服务端断流和拒答零新增，避免误认超时。
+// 用管理员日志确认断流零费、两次成功均已计费，且拒答没有新增模型调用。
 import {check, sleep} from "k6";
 import http from "k6/http";
 import {chat, headers, post, root} from "../scripts/k6-client.js";
@@ -25,12 +25,20 @@ export default function () {
   }
   const hit = query("网关如何防止幽灵扣费");
   check(hit, {"命中引用": r => r.status === 200 && r.json("grounded") && r.json("citations").length > 0});
-  for (let i=0; i<20 && fresh().length < 3; i++) sleep(.5);
-  const rows = fresh();
+  // 异步落盘或补偿可能晚于 HTTP 返回，按请求号查实结，不能用超时本身推断零扣费。
+  let rows = fresh();
+  for (let i=0; i<20 && (rows.length < 3 || rows.some(x => x.error_code === "SETTLEMENT_PENDING")); i++) {
+    sleep(.5);
+    rows = fresh();
+  }
+  const ids = [hit, sse].map(r => r.headers["X-Request-Id"]);
   check(rows, {
-    "服务端首字后断开且无用量": list => list.some(x => x.status === "CLIENT_ABORTED" && x.ttft_ms != null && x.total_tokens === 0),
-    "仅两笔成功和一次断流": list => list.length === 3 && [hit,sse].every(r =>
-      list.some(x => x.id === r.headers["X-Request-Id"] && x.status === "SUCCESS"))
+    "服务端首字后断开且零用量零费用": list => list.some(x => x.status === "CLIENT_ABORTED" &&
+      x.ttft_ms != null && x.total_tokens === 0 && x.cost_micros === 0 && x.official_cost_micros === 0 &&
+      x.saved_micros === 0 && x.effective_discount_bps === 10000),
+    "SSE 和 RAG 各有一笔成功计费": list => list.length === 3 && ids[0] !== ids[1] && ids.every(id =>
+      !!id && list.some(x => x.id === id && x.status === "SUCCESS" && x.error_code !== "SETTLEMENT_PENDING" &&
+        x.total_tokens > 0 && Number.isSafeInteger(x.cost_micros) && x.cost_micros > 0))
   });
   check(query("蓝鲸哺乳周期与珊瑚繁殖"), {"无关问题拒答": r => r.status === 200 && r.json("grounded") === false});
   sleep(5);

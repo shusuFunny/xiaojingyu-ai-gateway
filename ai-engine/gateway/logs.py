@@ -1,8 +1,58 @@
-# 聊天请求把明细交给 LogWriter，它负责写请求日志并更新后台看到的每日统计。
-# 先看 enqueue 在队列满时怎么办，再看 write 为什么同一个请求不会让日总数多加一。
+# LogWriter 把每次聊天的明细和日账一起写入，重复提交同一个请求号只算一次。
+# 个人用量从日账按日期、模型和 Key 汇总，输出时保留每一微元的精度。
 import asyncio
+from datetime import datetime, timedelta, timezone
+
+import sqlalchemy as sa
 from sqlalchemy.dialects.mysql import insert
+
 from .schema import daily, logs
+
+TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
+MONEY_FIELDS = ("cost_micros", "saved_micros")
+TOTAL_FIELDS = ("request_count", "error_count", *TOKEN_FIELDS, *MONEY_FIELDS)
+
+
+def public_totals(row):
+    # JavaScript 整数越过安全范围后会丢末位。仅大额累计值改用十进制字符串传输。
+    result = dict(row)
+    for field in MONEY_FIELDS:
+        if abs(result[field]) > 2**53 - 1:
+            result[field] = str(result[field])
+    return result
+
+
+async def usage_summary(db, keys, days):
+    totals = dict.fromkeys(TOTAL_FIELDS, 0)
+    result = {"totals": totals, "daily": [], "by_model": [], "by_key": []}
+    if not keys:
+        return result
+
+    today = datetime.now(timezone.utc).date()
+    filters = (
+        daily.c.api_key_id.in_(list(keys)),
+        daily.c.stat_date.between(today - timedelta(days=days - 1), today),
+    )
+    # 三个维度读同一事务的快照。MySQL 的 SUM 可能是 Decimal，转整数再累加，避免转浮点。
+    sums = [sa.func.sum(daily.c[k]).label(k) for k in TOTAL_FIELDS]
+    async with db.connect() as conn:
+        for group, column in (
+            ("daily", daily.c.stat_date),
+            ("by_model", daily.c.model),
+            ("by_key", daily.c.api_key_id),
+        ):
+            stmt = sa.select(column, *sums).where(*filters).group_by(column).order_by(column)
+            for row in (await conn.execute(stmt)).mappings():
+                item = {k: int(row[k]) for k in TOTAL_FIELDS}
+                if group == "daily":
+                    for k in TOTAL_FIELDS:
+                        totals[k] += item[k]
+                elif group == "by_key":
+                    item["name"] = keys[row["api_key_id"]]
+                item[column.name] = row[column.name]
+                result[group].append(public_totals(item))
+    result["totals"] = public_totals(totals)
+    return result
 
 
 class LogWriter:
@@ -22,9 +72,10 @@ class LogWriter:
                 values = dict(
                     request_count=1,
                     error_count=int(row["status"] != "SUCCESS"),
-                    total_tokens=row["total_tokens"],
                     ttft_sum_ms=row["ttft_ms"] or 0,
                     ttft_count=int(row["ttft_ms"] is not None),
+                    **{k: row[k] for k in TOKEN_FIELDS},
+                    **{k: row.get(k, 0) for k in MONEY_FIELDS},
                 )
                 sql = insert(daily).values(
                     stat_date=row["created_at"].date(),

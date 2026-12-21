@@ -2,7 +2,7 @@
 
 # xiaojingyu AI Gateway
 
-**把一次模型请求从发出、检索、流式回复，一路追到额度账本。**
+**v1.1 · 试用四档模拟模型，查看原文引用，逐笔核对 Token 和钱包扣款。**
 
 ![Java 17](https://img.shields.io/badge/Java-17-2354A4)
 ![FastAPI](https://img.shields.io/badge/Python-FastAPI-087F78)
@@ -12,7 +12,7 @@
 [![Code MIT](https://img.shields.io/badge/Code-MIT-27364D)](LICENSE)
 [![Art reserved](https://img.shields.io/badge/Art-All_Rights_Reserved-905623)](ASSETS-LICENSE.md)
 
-[快速启动](#快速启动) · [界面实拍](#界面实拍) · [请求路径](#请求路径) · [部署与压测](deploy/README.md)
+[快速启动](#快速启动) · [试算一笔费用](#试算一笔费用) · [界面实拍](#界面实拍) · [请求路径](#请求路径) · [部署与压测](deploy/README.md)
 
 </div>
 
@@ -29,6 +29,23 @@ xiaojingyu AI Gateway 提供兼容 OpenAI 风格的模型列表与聊天接口�
 | 回答依据来自哪里？ | BM25 和向量检索合并排名后重排。点引用编号展开原句和分数，依据不足时拒答。 | [混合检索](ai-engine/gateway/rag/api.py) · [问答界面](web/src/KnowledgeQuery.vue) |
 
 网关账本记录的是本系统的额度变化。接入外部渠道时，供应商账单由其计费规则决定。
+
+## 试算一笔费用
+
+在「模型价格」选择 **在线可用**，用标准账号试算 `mock-chat`。输入 1,000 Tokens、输出 500 Tokens，按每百万 Tokens 输入 ¥4、输出 ¥12 计算，原价 ¥0.010000。模型活动打五折后应付 **¥0.005000**。试算不发请求。实际调用结束后，可在「我的用量」按请求号查费用，在「我的钱包」核对余额变化。
+
+![四档在线模拟模型与单次费用计算器](docs/screenshots/pricing-wallet.png)
+
+| 沙盒模型 | 适合演示 | 活动 | 折后输入 / 输出（元每百万 Tokens） |
+| --- | --- | ---: | ---: |
+| `mock-chat` | 通用对话与流式输出 | 5 折 | 2 / 6 |
+| `mock-coder` | 代码助手 | 4 折 | 1 / 4 |
+| `mock-reasoner` | 深度推理场景 | 6 折 | 9 / 36 |
+| `mock-free` | 零余额试聊 | 限免 | 0 / 0 |
+
+四档都由[模拟上游](deploy/mock-upstream/app.py)生成示例回复，不调用付费模型。管理员可在后台配置模型价、账号折扣和兑换码。每元按 1,000,000 微元存储，[结算](control-plane/src/main/java/local/aigw/Keys.java)先汇总输入与输出费用，再用模型和账号的合并折扣计算实付。[前端试算](web/src/billing.js)使用相同的整数取整顺序。
+
+**体验金只在沙盒内有效。** 在[钱包](web/src/WalletPage.vue)领取公开码 `XJY-SANDBOX-10`（¥10）或 `XJY-VIP-TRIAL`（¥20），同一账号每码限领一次。后者只增加余额，会员等级保持不变。缺少余额时，付费模型返回 HTTP 402，已授权的免费模型仍可用。
 
 ## 快速启动
 
@@ -50,13 +67,31 @@ python deploy/scripts/seed-demo.py
 
 打开 [http://localhost/](http://localhost/)。`deploy/.env.prod` 保存在部署机，管理员 `admin` 使用 `GW_ADMIN_PASSWORD`，演示用户 `demo` 使用 `GW_DEMO_PASSWORD`。登录台可以填入演示用户名，密码由部署者提供。请勿把环境文件发给体验者。
 
-1. 用 `demo` 登录，在 **模型对话** 选择 `mock-chat`，切换流式输出，观察右侧 curl、Python 或 JavaScript 示例随草稿更新。
+1. 用 `demo` 登录，首次进入会自动打开四步教学。进入 **模型对话** 选择 `mock-chat`，切换流式输出，观察右侧 curl、Python 或 JavaScript 示例随草稿更新。
 
 2. 在 **知识库** 选择「网关实践手册」，问「网关如何防止幽灵扣费」，点回答中的 `[1]` 查看原句。再问一个手册没有覆盖的问题，观察拒答。
 
 3. 进入 **智能助手**，问「查一下最近的成本」。[LangGraph](ai-engine/gateway/agent_graph.py) 协调知识库、成本和排障专家，[MCP](ai-engine/gateway/agent_mcp.py) 和助手共用受权限约束的只读工具。
 
 ## 界面实拍
+
+### 首次使用 · 小鲸鱼四步教学
+
+从一把 Key 和一个 Base URL 开始，依次了解模型、体验金与常见风险。跳过或完成后，可以在「接入指南」重看，也可以开启当前页面的聚光灯导览。
+
+![欢迎教学第一步，展示统一入口如何连接四类演示模型](docs/screenshots/welcome-guide.png)
+
+### 接入指南 · 复制五类客户端配置
+
+打开「接入指南 → 客户端配置」，选择 Cherry Studio、Cursor / Cline、ChatBox / NextChat、Python / Node.js / curl 或 MCP 客户端。复制的配置跟随当前站点的 `/v1` 或 `/mcp`。请在自己的客户端替换密钥占位符，并确认模型在授权范围内。
+
+![五类客户端的配置卡片、示例代码和复制按钮](docs/screenshots/guide-clients.png)
+
+### 防坑解剖 · 四步反诈课堂
+
+从「挂羊头引流」开始，逐步查验模型替换、额外提示词、账单与隐私风险。对比下图红绿两行，可以看见请求的模型名被替换。切到「自由实验台」还能组合不同情景。整个演示在浏览器内运行，不需要真实密钥。
+
+![反诈课堂第二步，逐行对比用户请求和模拟中转内容](docs/screenshots/antifraud-classroom.png)
 
 ### 深空主题 · 流式中断
 
@@ -72,14 +107,14 @@ python deploy/scripts/seed-demo.py
 
 ![知识库问答、原句引用与召回分值](docs/screenshots/rag-citation.png)
 
-四张图片均取自生产构建的浏览器界面。内页使用隔离的模拟响应，演示用量和分数仅用于说明界面。截图里的临时预览端口会随环境变化，按上面的 Compose 启动时使用 `http://localhost/v1`。
+八张图片均取自生产构建的浏览器界面。日夜登录、Playground 和 RAG 保留首版实拍，当前版本的导航与余额入口见上方四张 v1.1 实拍。内页使用隔离的模拟响应，演示用量和分数仅用于说明界面。截图里的临时预览端口会随环境变化，按上面的 Compose 启动时使用 `http://localhost/v1`。
 
 ## 请求路径
 
 ```mermaid
 flowchart LR
   U["浏览器 / SDK / MCP 客户端"] --> N["Nginx · 80"]
-  N -->|"登录、权限、Key 与文档"| C["Java 17 · 控制面"]
+  N -->|"登录、Key、文档、定价与钱包"| C["Java 17 · 控制面"]
   N -->|"模型、RAG、助手与日志"| E["FastAPI · AI 引擎"]
   E -->|"鉴权与额度结算"| C
   C --> R[("Redis · 限流")]
@@ -89,7 +124,7 @@ flowchart LR
   E --> M["Mock · 模拟上游"]
 ```
 
-`web/` 构建为静态站点，随 Nginx 提供服务。`control-plane/` 管理用户、渠道和额度，`ai-engine/` 负责推理转发、检索和助手执行。两个后端通过共享卷读写知识库文件，引擎以只读方式挂载。
+`web/` 构建为静态站点，随 Nginx 提供服务。`control-plane/` 管理用户、渠道、定价和钱包，`ai-engine/` 负责推理转发、检索和助手执行。两个后端通过共享卷读写知识库文件，引擎以只读方式挂载。
 
 ### 2C4G 部署预算
 
@@ -98,7 +133,7 @@ flowchart LR
 | 服务 | 上限（MiB） | 职责 |
 | --- | ---: | --- |
 | `nginx` | 64 | 唯一对外入口、前端静态资源 |
-| `control-plane` | 832 | 登录、授权、渠道与额度 |
+| `control-plane` | 832 | 授权、渠道、定价与钱包 |
 | `ai-engine` | 480 | SSE、混合检索、Agent 与 MCP |
 | `mock-upstream` | 144 | 可控延迟的模拟模型 |
 | `mysql` | 720 | 业务数据、调用日志和流水 |
@@ -108,7 +143,7 @@ flowchart LR
 
 ## 运行与核账
 
-[部署指南](deploy/README.md) 包含启动检查、故障定位与四关 k6 命令。按 [冒烟](deploy/k6/01-smoke.js)、[负载阶梯](deploy/k6/02-load-knee.js)、[分钟限流](deploy/k6/03-rate-limit-spike.js)、[断流与 RAG](deploy/k6/04-sse-abort-and-rag.js) 顺序在隔离环境执行，最后用 [verify-ledger.sql](deploy/sql/verify-ledger.sql) 核对用量、重复入账、漏记和待结算请求。
+[部署指南](deploy/README.md) 包含启动检查、故障定位与四关 k6 命令。按 [冒烟](deploy/k6/01-smoke.js)、[负载阶梯](deploy/k6/02-load-knee.js)、[分钟限流](deploy/k6/03-rate-limit-spike.js)、[断流与 RAG](deploy/k6/04-sse-abort-and-rag.js) 顺序在隔离环境执行，最后用 [verify-ledger.sql](deploy/sql/verify-ledger.sql) 在同一快照做七项双向核账。逐项检查 Key 累计用量、重复请求号、日志与用量流水、待结算请求、每日费用汇总、钱包余额与累计入账、扣款及兑换凭证。七个结果集均应为空。
 
 ## 开源协议与视觉素材版权
 

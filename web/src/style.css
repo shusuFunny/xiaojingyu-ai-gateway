@@ -105,7 +105,7 @@ button:disabled,.el-button.is-disabled,.el-button.is-disabled:hover,.el-button.i
 .brandmark:after {content:"";position:absolute;inset:43% 25% 22%;background:#c7ebff;clip-path:polygon(0 0,50% 35%,100% 0,100% 25%,50% 60%,0 25%,0 45%,50% 80%,100% 45%,100% 68%,50% 100%,0 68%)}
 .site-tools,.account {font-size:13px;white-space:nowrap}
 .site-tools button {min-height:34px;padding:7px 12px;font-size:13px}
-.exit {color:var(--muted)}
+.site-tools a,.exit {color:var(--muted)}
 .access-page {min-height:100svh;display:grid;place-items:center;position:relative;padding:84px 5vw;background:radial-gradient(ellipse at 17% 42%,var(--tint),transparent 55%)}
 .access-page>.site-tools {position:absolute;right:4vw;top:24px;gap:22px}
 .login-panel,.access-card {background:var(--surface);border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:0 28px 90px #152b5012,0 2px 10px #152b5006}
@@ -142,8 +142,7 @@ button:disabled,.el-button.is-disabled,.el-button.is-disabled:hover,.el-button.i
 .heading,.agent-heading,.kb-leading,.panelHead {justify-content:space-between;flex-wrap:wrap;margin-bottom:22px}
 .shell {display:grid;grid-template-columns:230px minmax(0,1fr)}
 .shell aside {padding:22px 16px;display:flex;flex-direction:column;gap:32px;height:100svh;position:sticky;top:0;overflow:auto;background:var(--surface);border-right:1px solid var(--line)}
-/* 后台侧栏宽度固定，完整项目名要能跟图标并排放下。 */
-.shell .identity {padding-left:4px;font-size:15px;gap:7px}
+.shell .identity {padding-left:16px}
 .shell nav a {padding:13px 16px;margin-bottom:6px;gap:14px}
 .shell nav a.router-link-active {background:var(--accent-soft);color:var(--accent)}
 .shell footer {margin-top:auto;padding-top:18px;border-top:1px solid var(--line);gap:9px}
@@ -311,7 +310,7 @@ legend span {font-size:12px;color:var(--muted)}
  .shell .identity {padding:0}
  .shell footer {margin:0 0 0 auto;gap:9px;border:0;padding:0;font-size:12px;min-width:0}
  .shell footer small,.avatar,.shell nav svg {display:none}
- .shell nav {display:grid;grid-column:1/-1;grid-row:2;grid-template-columns:repeat(4,1fr);gap:3px}
+ .shell nav {display:grid;grid-column:1/-1;grid-row:2;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
  .shell nav a {justify-content:center;font-size:12px;padding:9px 1px;margin:0}
  .shell header span {display:none}
  .metrics {gap:10px;margin-bottom:16px}
@@ -706,4 +705,108 @@ legend span {font-size:12px;color:var(--muted)}
   .tour-card {width:calc(100% - 24px);padding:16px}
   /* 长表格的最后一个目标也要能滚到底卡上方。关闭即撤去留白。 */
   body:has(.tour-layer[open]) :is(.portal-main,.shell .content)::after {content:"";display:block;height:260px}
+}
+
+/* 原生跨页淡入只作增强。退回官网的幕放在文档根，避免双导航重复渲染。 */
+/* 先声明跨页资格，避免浏览器在计算媒体查询前取消冷启动转场。 */
+@view-transition { navigation:auto }
+::view-transition-group(root) { animation-duration:.15s }
+@media (prefers-reduced-motion:reduce) {
+  ::view-transition-group(root),::view-transition-old(root),::view-transition-new(root) { animation:none }
+}
+html.leaving-console::after {
+  content:"";position:fixed;inset:0;z-index:9999;
+  background:var(--bg);animation:leave-console .22s ease both
+}
+@keyframes leave-console { from { opacity:0 } to { opacity:1 } }
+
+
+/* 八项前台导航和余额。宽度不够时将整组链接移到下一排，保留账号和退出入口。 */
+.tier-badge,.key-spend {
+  color:var(--accent);font-size:12px;font-weight:700;line-height:1.5;
+  background:var(--tint);border-radius:999px;padding:4px 9px;overflow-wrap:anywhere
+}
+.cost-strip {display:flex;flex-wrap:wrap;gap:8px 24px;padding:12px 16px;margin:0 22px 14px;
+  background:var(--surface-soft);color:var(--muted);border-radius:12px;font-size:13px}
+.cost-strip b {display:inline-block;color:var(--ink);font-family:var(--mono);font-size:16px}
+.measure {flex-wrap:wrap}
+.measure [data-metric=cost] {color:var(--accent);font-weight:700}
+.audit-log td:last-child {font-variant-numeric:tabular-nums}
+.wallet-pill {
+  display:inline-flex;align-items:center;padding:5px 10px;line-height:1.5;
+  font-weight:750;color:var(--accent);background:var(--tint);
+  border:1px solid var(--line);border-radius:999px;text-decoration:none;font-variant-numeric:tabular-nums
+}
+.wallet-pill:hover {text-decoration:underline}
+@media (min-width:1561px) {
+  .portal-bar {gap:10px;padding-inline:2vw}
+  .portal-bar nav a {padding-inline:10px}
+  .portal-bar .account {gap:7px;padding-left:8px}
+}
+@media (min-width:1371px) and (max-width:1680px) {
+  .portal-bar {padding-inline:2vw;gap:10px}
+  .portal-bar nav a {padding-inline:9px}
+  .portal-bar .base-url>span {display:none}
+  .portal-bar .account {gap:7px;padding-left:8px}
+}
+@media (max-width:1560px) {
+  .portal-bar nav {order:3;flex:1 0 100%;justify-content:center}
+  .portal-bar:has(.admin-link) .base-url {margin-left:auto}
+  .portal-bar>.site-tools {margin-left:auto}
+}
+@media(max-width:760px) {
+  /* 余额不省略，长用户名和会员标签可以在账号区域自然换行。 */
+  .portal-bar .account {width:100%;padding:0;row-gap:6px}
+  .portal-bar .wallet-pill {padding:4px 8px}
+  .portal-bar:has(.admin-link) .base-url {margin-left:0}
+  .portal-bar nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}
+  .portal-bar nav a {padding:9px 2px}
+  .portal-bar .tier-badge {display:inline-flex;padding:3px 6px}
+  .cost-strip {margin-inline:15px}
+  .measure span {overflow-wrap:anywhere}
+}
+
+/* 防坑入口始终有独立的点击区域。日夜配色都用实底，让悬停和键盘焦点保持清晰。 */
+.lab-entry,.lab-link {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;
+  padding:6px 10px;border:1px solid #efc89f;border-radius:9px;white-space:nowrap;
+  background:#fff5e6;color:#8a3807;font-size:13px;font-weight:700;line-height:1.5
+}
+.lab-entry {flex:none}
+.lab-entry:hover,.lab-entry:focus-visible,.lab-entry.router-link-active,.lab-link:hover,.lab-link:focus-visible {
+  background:#ffe8c8;border-color:#b45309;color:#732b06;text-decoration:none
+}
+.darkmode :is(.lab-entry,.lab-link) {background:#302318;color:#ffd091;border-color:#855629}
+.darkmode :is(.lab-entry,.lab-link):is(:hover,:focus-visible,.router-link-active) {
+  background:#48301a;color:#ffdfae;border-color:#fbbf24
+}
+@media (min-width:1561px) {
+  .portal-bar nav a {padding-inline:8px}
+  .portal-bar:has(.admin-link) .base-url>span {display:none}
+}
+@media (max-width:1560px) {
+  .portal-bar .lab-entry {margin-left:auto}
+  .portal-bar>.site-tools {margin-left:0}
+}
+@media (max-width:760px) {
+  /* 顶排保留品牌、主题和导览，第二排配对地址与防坑入口，账号及 4×2 导航单独排布。 */
+  .portal-bar .lab-entry {order:2;font-size:12px;padding:5px 9px;margin-left:auto;min-height:32px}
+  .portal-bar .lab-entry svg {width:16px;height:16px}
+  .portal-bar .base-url {flex:0 1 auto;max-width:calc(100% - 104px)}
+}
+
+
+/* 桌面查阅长配置时保留顶栏，方便对照本站地址。聚光灯导览时让出完整的滚动区域。 */
+@media (min-width:1280px) and (min-height:800px) {
+  body:not(:has(.tour-layer[open])) .portal-bar:has(+ .portal-main .guide-page) {
+    position:sticky;top:0;z-index:5
+  }
+}
+
+/* 开源站显示完整项目名，给固定宽度的后台侧栏和手机顶栏留出按钮位置。 */
+.shell .identity {padding-left:4px;font-size:15px;gap:7px}
+@media(max-width:760px) {
+  .shell .identity {padding:0}
+  .portal-bar:has(.tour-trigger) .identity {font-size:15px;gap:5px}
+  .portal-bar .site-tools {margin-left:auto}
 }

@@ -9,7 +9,9 @@ import {
   ref,
   watch,
 } from "vue";
-import { request, token } from "./session";
+import { useRoute } from "vue-router";
+import { money, quote } from "./billing";
+import { identify, request, token } from "./session";
 import { chatBody } from "./playground";
 import SdkSnippet from "./SdkSnippet.vue";
 import CopyButton from "./CopyButton.vue";
@@ -80,6 +82,21 @@ const usage = computed(() => {
   return k?.quota_tokens > 0 ? Math.max(0,Math.min(100,100*k.used_tokens/k.quota_tokens)) : 0;
 });
 const fmt = n => Number(n).toLocaleString("zh-CN");
+const route = useRoute();
+// 价格和指南只提供建议，当前 Key 白名单和可用模型的交集才是最终选项。
+let requestedModel, modelsVersion = 0;
+function chooseModel() {
+  if (typeof requestedModel === "string" && requestedModel) {
+    if (models.value.includes(requestedModel)) model.value = requestedModel;
+    else {
+      model.value = "";
+      notice.value = "当前 Key 暂不可用此模型，请手动选择或更换 Key。";
+    }
+  } else if (!models.value.includes(model.value)) {
+    model.value = models.value[0] || "";
+  }
+  requestedModel = null;
+}
 let active = false, refreshId = 0;
 async function refresh() {
   if (!active) return;
@@ -113,15 +130,15 @@ async function fetchModels() {
     models.value = [];
     return;
   }
-  const id = selected.value;
+  const id = selected.value, version = ++modelsVersion;
   await attempt(async () => {
     const res = await request("/v1/models", "GET", null, {
       "X-Api-Key-Id": id,
     });
-    if (!active || id !== selected.value) return;
-    models.value = res.data.map((m) => m.id);
-    if (!models.value.includes(model.value))
-      model.value = models.value[0] || "";
+    if (!active || id !== selected.value || version !== modelsVersion) return;
+    const allowed = currentKey.value?.allowed_models || [];
+    models.value = res.data.map(m => m.id).filter(name => !allowed.length || allowed.includes(name));
+    chooseModel();
   });
 }
 
@@ -130,8 +147,15 @@ watch(selected, () => {
   models.value = [];
   fetchModels();
 });
+// 同页只换查询参数时 KeepAlive 不会再次激活，必须单独监听。
+watch(() => route.query.model, value => {
+  if (!active || route.name !== "chat" || !value) return;
+  requestedModel = value;
+  fetchModels();
+});
 onActivated(() => {
   active = true;
+  requestedModel = route.query.model;
   attempt(async () => {
     const prior = selected.value;
     if (await refresh() && prior === selected.value) await fetchModels();
@@ -140,14 +164,59 @@ onActivated(() => {
 // 切走缓存页也要终止生成；回到页面时会重新读取当前可用的 Key。
 onDeactivated(() => {
   active = false;
+  modelsVersion++;
   refreshId++;
   abort?.abort();
 });
 onBeforeUnmount(() => {
   active = false;
+  modelsVersion++;
   refreshId++;
   abort?.abort();
 });
+// 先显示可核实的结果。流式响应开始时尚未产生结算金额，只能凭本次请求号查自己的日志。
+async function showBill(reply, modelName, headers, usage) {
+  const session = token.value;
+  const pending = headers.get("X-Gateway-Billing-Status") === "pending";
+  const actual = headers.get("X-Gateway-Cost-Micros");
+  const mock = modelName.startsWith("mock-");
+  const label = simulated => simulated ? "模拟" : "计费";
+  const display = (micros, simulated) => label(simulated) + " " +
+    (BigInt(micros) === 0n ? (modelName === "mock-free" ? "免费 ¥0.00" : "¥0.00") : money(micros));
+  if (!pending && actual !== null && mock) {
+    reply.bill = display(actual, true);
+    return;
+  }
+  if (!usage?.total_tokens && !pending && actual == null) {
+    reply.bill = display(0, mock);
+    return;
+  }
+  const catalog = await request("/api/pricing").catch(() => null);
+  const item = catalog?.items?.find(p => p.model === modelName);
+  const simulated = mock || !!item?.is_mock;
+  const waiting = label(simulated) + " · 待补结算";
+  if (pending || actual !== null) {
+    reply.bill = pending ? waiting : display(actual, simulated);
+    return;
+  }
+  // 日志队列可能尚未落盘，预估不充当账单。目录加载失败也不能冒充免费。
+  const estimate = item && quote(item, usage.prompt_tokens ?? 0, usage.completion_tokens ?? 0,
+    catalog.user_discount_bps);
+  reply.bill = estimate ? label(simulated) + "预估 " + money(estimate.cost_micros)
+    : catalog ? display(0, simulated) : label(simulated) + " · 待确认";
+  const id = headers.get("X-Request-Id");
+  if (!id) return;
+  for (const pause of [0, 250, 900]) {
+    if (pause) await new Promise(resolve => setTimeout(resolve, pause));
+    if (!active || session !== token.value) return;
+    const rows = await request("/api/logs/my?limit=1&request_id=" + encodeURIComponent(id)).catch(() => []);
+    const entry = Array.isArray(rows) && rows.find(l => l.id === id);
+    if (!entry) continue;
+    reply.bill = entry.error_code === "SETTLEMENT_PENDING" ? waiting : display(entry.cost_micros, simulated);
+    return;
+  }
+}
+
 // 请求携带已有对话和本次输入，界面提前留出一个空回复，供后续文字持续追加。
 async function send() {
   const text = message.value.trim();
@@ -168,7 +237,7 @@ async function send() {
   // 以用户发起这次请求为起点，首个非空正文为终点，不把响应头或心跳当首字。
   const began = performance.now();
   const {signal} = abort;
-  let completed = false;
+  let completed = false, headers, usage;
   try {
     const res = await fetch("/v1/chat/completions", {
       method: "POST",
@@ -184,11 +253,13 @@ async function send() {
       const e = await res.json();
       throw Error(e.error?.code || res.statusText);
     }
+    headers = res.headers;
     if (!snapshot.body.stream) {
       const data = await res.json();
       if (typeof data.choices?.[0]?.message?.content !== "string") throw Error("回复格式不完整");
       reply.content = data.choices[0].message.content;
-      reply.tokens = data.usage?.total_tokens;
+      usage = data.usage;
+      reply.tokens = usage?.total_tokens;
       completed = true;
       return;
     }
@@ -221,17 +292,22 @@ async function send() {
         if (reply.ttft == null && chunk.trim()) reply.ttft = Math.round(performance.now() - began);
         reply.content += chunk;
         // 用量可能单独到达，尾帧的 choices 为空也要读取。
-        if (packet.usage?.total_tokens != null) reply.tokens = packet.usage.total_tokens;
+        if (packet.usage?.total_tokens != null) {
+          usage = packet.usage;
+          reply.tokens = usage.total_tokens;
+        }
       }
     }
     throw Error("连接提前结束，回复可能不完整。");
   } catch (e) {
     notice.value = e.name === "AbortError" ? "已停止生成" : e.message;
   } finally {
-    // 先记本次网络耗时，再刷新额度。只给完整结束的模拟请求标价。
+    // 先记本次网络耗时，再刷新额度。费用查询不能算进模型的响应时间。
     reply.elapsed = Math.round(performance.now() - began);
     reply.mode = snapshot.body.stream ? "SSE" : "JSON";
-    reply.simulated = completed && !signal.aborted && snapshot.body.model.startsWith("mock");
+    if (completed && !signal.aborted) {
+      showBill(reply, snapshot.body.model, headers, usage).catch(() => { reply.bill = "计费待确认"; });
+    }
     working.value = false;
     abort = null;
     await attemptRefresh();
@@ -239,7 +315,8 @@ async function send() {
 }
 async function attemptRefresh() {
   try {
-    await refresh();
+    // 结算可能跨过零余额，连同 402 一并重新核对当前登录身份和额度。
+    if (active) await Promise.all([refresh(), identify()]);
   } catch (e) {
     notice.value = notice.value || e.message;
   }
@@ -256,7 +333,12 @@ async function attemptRefresh() {
         <button type="button" :disabled="working || (!messages.length && !message)" @click="clearChat">清空</button>
       </div>
     </div>
-    <div v-if="notice" class="error" role="alert">{{ notice }}</div>
+    <div v-if="notice" class="error" role="alert">
+      <template v-if="notice === 'INSUFFICIENT_BALANCE'">
+        余额不足，当前请求未扣费。可切换免费模型或 <RouterLink to="/wallet">前往钱包充值 →</RouterLink>
+      </template>
+      <template v-else>{{ notice }}</template>
+    </div>
     <div class="playground">
     <div class="panel chat">
       <div class="controls">
@@ -313,7 +395,7 @@ async function attemptRefresh() {
             <span v-if="m.tokens != null" data-metric="tokens">{{ m.tokens }} tokens</span>
             <span v-if="m.elapsed != null" data-metric="duration">总耗时 {{ m.elapsed }} ms</span>
             <span v-if="m.mode" data-metric="mode">{{ m.mode }}</span>
-            <span v-if="m.simulated" data-metric="cost">模拟 ¥0.00</span>
+            <span v-if="m.bill" data-metric="cost">{{ m.bill }}</span>
           </div>
         </article>
       </div>

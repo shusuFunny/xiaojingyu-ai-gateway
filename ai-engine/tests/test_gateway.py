@@ -1,3 +1,5 @@
+# 这些用例从真实网关请求核对鉴权、限流、上游连接和用量流水。
+# 断流与失败流还要检查费用快照和独立钱包，避免上游给过用量就被误扣费。
 import asyncio
 import hashlib
 import os
@@ -15,6 +17,11 @@ from gateway.logs import LogWriter
 from conftest import tag, wait_for
 
 
+def assert_free(row):
+    assert row["official_cost_micros"] == row["cost_micros"] == row["saved_micros"] == 0
+    assert row["effective_discount_bps"] == 10000
+
+
 @pytest.mark.parametrize(
     "mode,state",
     [
@@ -26,7 +33,10 @@ from conftest import tag, wait_for
 )
 def test_unsuccessful_stream_never_charges(lab, mode, state):
     ch, _ = lab.channel()
-    k, auth = lab.key()
+    # 给模型真实定价，让零费用断言能识别误扣费。
+    lab.price(ch["model"])
+    user, jwt = lab.account(initial_balance_micros=100)
+    k, auth = lab.key(user_id=user["id"])
     marker = tag()
     before = lab.balance(k["id"])
     res = lab.ai.post(
@@ -42,7 +52,9 @@ def test_unsuccessful_stream_never_charges(lab, mode, state):
     )
     row = lab.row(res.headers["x-request-id"])
     assert row["status"] == state and row["total_tokens"] == 0
+    assert_free(row)
     assert (row["ttft_ms"] is not None) == (mode == "eof")
+    assert lab.wallet(jwt)["balance_micros"] == 100
     assert (
         lab.mock.get("/observed/" + marker).json()["closed"]
         and lab.balance(k["id"]) == before
@@ -51,7 +63,9 @@ def test_unsuccessful_stream_never_charges(lab, mode, state):
 
 def test_cancel_closes_idle_upstream(lab):
     ch, _ = lab.channel()
-    k, auth = lab.key()
+    lab.price(ch["model"])
+    user, jwt = lab.account(initial_balance_micros=100)
+    k, auth = lab.key(user_id=user["id"])
     marker = tag()
     with lab.ai.stream(
         "POST",
@@ -64,8 +78,14 @@ def test_cancel_closes_idle_upstream(lab):
             if "content" in line:
                 break
     assert wait_for(lambda: lab.mock.get("/observed/" + marker).json().get("closed"), 3)
-    assert lab.row(rid)["status"] == "CLIENT_ABORTED"
+    row = lab.row(rid)
+    assert row["status"] == "CLIENT_ABORTED"
+    assert_free(row)
     assert lab.balance(k["id"]) == (0, 0)
+    # 客户端看到了首字也不算成功，钱包里只能有开户时的那笔赠款。
+    wallet = lab.wallet(jwt)
+    assert wallet["balance_micros"] == 100 and wallet["total_spent_micros"] == 0
+    assert [t["kind"] for t in wallet["transactions"]] == ["ADMIN_GRANT"]
 
 
 def test_keys_ownership_rpm_and_jwt(lab):
@@ -326,15 +346,16 @@ def test_probe_and_proxy_boundary(lab):
 
 def test_login_limit_uses_isolated_redis(lab):
     user = "absent-" + tag()
+    wrong = uuid.uuid4().hex
     for _ in range(10):
         assert (
             lab.cp.post(
-                "/api/auth/login", json={"username": user, "password": "fixture-only"}
+                "/api/auth/login", json={"username": user, "password": wrong}
             ).status_code
             == 401
         )
     hit = lab.cp.post(
-        "/api/auth/login", json={"username": user, "password": "fixture-only"}
+        "/api/auth/login", json={"username": user, "password": wrong}
     )
     assert hit.status_code == 429 and int(hit.headers["retry-after"]) > 0
 

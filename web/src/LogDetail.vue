@@ -2,6 +2,7 @@
 // 统计与表格共用父页同一批日志。搜索只检查界面公开的四项，避免扫到凭据字段。
 // 切换终态或输入关键词只过滤内存里的数据，不重新拉取。
 import { ref, computed } from "vue";
+import { money } from "./billing";
 import { states, tone } from "./traffic";
 const props = defineProps({logs:Array});
 const query = ref(""), status = ref("");
@@ -29,7 +30,7 @@ const rows = computed(() => {
     </div>
     <div class="table-scroll">
       <table>
-        <thead><tr><th>模型 / 请求 ID</th><th>渠道</th><th>模式</th><th>状态 / 错误码</th><th>首字 / 总耗时</th><th>Tokens · 入 / 出 / 总</th></tr></thead>
+        <thead><tr><th>模型 / 请求 ID</th><th>渠道</th><th>模式</th><th>状态 / 错误码</th><th>首字 / 总耗时</th><th>Tokens · 入 / 出 / 总</th><th>费用 / 省下</th></tr></thead>
         <tbody>
           <tr v-for="l in rows" :key="l.id" :data-state="l.status">
             <td data-label="模型 / 请求 ID">{{ l.model }}<small>{{ l.id }}</small></td>
@@ -38,6 +39,10 @@ const rows = computed(() => {
             <td data-label="状态 / 错误码"><el-tag :type="tone(l.status)">{{ states[l.status] || l.status }}</el-tag><small v-if="l.error_code">{{ l.error_code }}</small></td>
             <td data-label="首字 / 总耗时">{{ l.ttft_ms == null ? "—" : l.ttft_ms+" ms" }} / {{ l.latency_ms }} ms</td>
             <td data-label="Tokens">{{ l.prompt_tokens }} / {{ l.completion_tokens }} / {{ l.total_tokens }}</td>
+            <td data-label="费用 / 省下">
+              <template v-if="l.error_code === 'SETTLEMENT_PENDING'">待补结算</template>
+              <template v-else>{{ money(l.cost_micros) }}<small>省 {{ money(l.saved_micros) }}</small></template>
+            </td>
           </tr>
         </tbody>
       </table>

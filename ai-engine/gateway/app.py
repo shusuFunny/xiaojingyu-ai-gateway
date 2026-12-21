@@ -1,5 +1,5 @@
-# 每个聊天请求都从这个 FastAPI 应用进入，再交给选中的上游模型。
-# 先读 lifespan 看资源如何启停，再沿 chat 里的 stream 和 finish 看一条回复何时可以计费。
+# 这个 FastAPI 应用接收聊天请求，并按登录身份提供用量和账单。
+# 沿 execute_chat 里的 finish 看余额不足如何记入日账，以及成功回复何时才需要结算。
 import asyncio
 import hmac
 import json
@@ -7,12 +7,12 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import anyio
 import httpx
 import sqlalchemy as sa
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
@@ -23,14 +23,14 @@ from .agent_api import AgentService, router as agent_router
 from .agent_mcp import MCPTransport, mcp_route
 from .agent_tools import AgentTools
 from .config import Settings
-from .control import Control, GatewayError
-from .logs import LogWriter
+from .control import ZERO_BILLING, Control, GatewayError
+from .logs import LogWriter, public_totals, usage_summary
 from .rag import api as rag
 from .rag.indexing import Indexer
 from .rag.models import Models, PROVIDER_ERRORS, embedding, rerank
 from .rag.vector_store import QdrantVectorStore
 from .schema import daily, logs
-from .settlement import charge, reconcile
+from .settlement import PENDING, charge, reconcile
 from .stream import GatewayStream, error_event, event, frames
 
 
@@ -235,6 +235,7 @@ async def execute_chat(state, b: Chat, key, *, rag_metadata=None,
         prompt_tokens=0,
         completion_tokens=0,
         total_tokens=0,
+        **ZERO_BILLING,
         error_code=None,
         error_message=None,
         created_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -264,9 +265,9 @@ async def execute_chat(state, b: Chat, key, *, rag_metadata=None,
     try:
         channel = await ctrl.route(key, b.model)
     except GatewayError as exc:
-        await finish(
-            "RATE_LIMITED" if exc.status == 429 else "UPSTREAM_ERROR", exc.code
-        )
+        # 预检失败时还没有请求上游。余额不足单列终态，沿用零用量、零费用，只计一次失败。
+        status = {402: "INSUFFICIENT_BALANCE", 429: "RATE_LIMITED"}.get(exc.status, "UPSTREAM_ERROR")
+        await finish(status, exc.code)
         raise
     model = channel.get("upstream_model") or b.model
     row.update(
@@ -308,7 +309,16 @@ async def execute_chat(state, b: Chat, key, *, rag_metadata=None,
             await finish("SUCCESS", usage=usage)
         if rag_metadata is not None:
             body.update(rag_metadata)
-        return JSONResponse(body, headers={"X-Request-Id": row["id"]})
+        # 把网关费用放在响应头里，保持上游 JSON 格式。待补结算时零值只是占位。
+        billing = {
+            "X-Request-Id": row["id"],
+            "X-Gateway-Cost-Micros": str(row["cost_micros"]),
+            "X-Gateway-Saved-Micros": str(row["saved_micros"]),
+            "X-Gateway-Discount-Bps": str(row["effective_discount_bps"]),
+        }
+        if row["error_code"] == PENDING:
+            billing["X-Gateway-Billing-Status"] = "pending"
+        return JSONResponse(body, headers=billing)
 
     payload["stream_options"] = {
         **(payload.get("stream_options") or {}),
@@ -470,6 +480,45 @@ async def probe_upstream(c, cfg):
     }
 
 
+@app.get("/api/logs/my/summary")
+async def my_summary(r: Request, days: int = Query(14, ge=1, le=90)):
+    keys = await r.app.state.ctrl.mine(r)
+    return await usage_summary(r.app.state.db, keys, days)
+
+
+@app.get("/api/logs/my")
+async def my_history(
+    r: Request,
+    days: int = Query(14, ge=1, le=90),
+    limit: int = Query(100, ge=1, le=200),
+    model: str = Query("", max_length=100),
+    status: str = Query("", max_length=32),
+    request_id: str = Query("", max_length=36),
+):
+    keys = await r.app.state.ctrl.mine(r)
+    if not keys:
+        return []
+    today = datetime.now(timezone.utc).date()
+    # 先按本人 Key 缩小范围，再筛请求。渠道名、上游模型和内部错误原文只供管理端排查。
+    fields = (
+        "id", "api_key_id", "api_key_prefix_snapshot", "model", "stream", "status",
+        "ttft_ms", "latency_ms", "prompt_tokens", "completion_tokens", "total_tokens",
+        *ZERO_BILLING, "error_code", "created_at",
+    )
+    stmt = sa.select(*(logs.c[name] for name in fields)).where(
+        logs.c.api_key_id.in_(list(keys)),
+        logs.c.created_at >= today - timedelta(days=days - 1),
+        logs.c.created_at < today + timedelta(days=1),
+    )
+    for column, value in ((logs.c.model, model), (logs.c.status, status), (logs.c.id, request_id)):
+        if value:
+            # MySQL 默认比较可能忽略大小写，按字节精确匹配筛选值。
+            stmt = stmt.where(column == sa.cast(sa.literal(value), sa.LargeBinary))
+    stmt = stmt.order_by(logs.c.created_at.desc(), logs.c.id.desc()).limit(limit)
+    async with r.app.state.db.connect() as conn:
+        return [dict(row) for row in (await conn.execute(stmt)).mappings()]
+
+
 # 管理员可查最近的请求明细或日汇总；平均首字耗时只使用实际记录过首字的样本。
 @app.get("/api/logs")
 @app.get("/api/logs/summary")
@@ -478,6 +527,7 @@ async def history(r: Request):
     if account["role"] != "ADMIN":
         raise GatewayError(403, "FORBIDDEN")
     if r.url.path.endswith("/summary"):
+        present = public_totals
         stmt = (
             sa.select(
                 daily,
@@ -489,6 +539,7 @@ async def history(r: Request):
             .limit(500)
         )
     else:
+        present = dict
         stmt = sa.select(logs).order_by(logs.c.created_at.desc()).limit(500)
     async with r.app.state.db.connect() as conn:
-        return [dict(row) for row in (await conn.execute(stmt)).mappings()]
+        return [present(row) for row in (await conn.execute(stmt)).mappings()]

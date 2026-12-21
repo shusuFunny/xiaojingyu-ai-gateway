@@ -14,7 +14,7 @@ Copyright (c) 2026 shusuFunny. **All Rights Reserved.**
 | 书桌静帧 | `web/src/assets/whale-desk-idle.jpg` |
 | 点屏静帧 | `web/src/assets/whale-desk-tap.jpg` |
 | 书桌循环视频 | `web/src/assets/whale-desk-loop.mp4` |
-| 界面截图 | `docs/screenshots/**` |
+| 界面截图，含首版与 v1.1 定价、接入指南、反诈课堂及欢迎教学 | `docs/screenshots/**` |
 
 ## 允许的使用
 

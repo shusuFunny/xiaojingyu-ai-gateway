@@ -1,5 +1,5 @@
 // 管理员在这里配置上游渠道，引擎从这里取得可用渠道快照。
-// 沿着 save 和 snapshot 阅读，可以看到一次修改如何从数据库传到引擎。
+// 从 publish 和 snapshot 看渠道、价格和收费标记如何随同一个版本交给引擎。
 package local.aigw;
 
 import static local.aigw.Data.*;
@@ -11,6 +11,9 @@ import java.net.http.*;
 import java.time.Duration;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 
@@ -49,8 +52,10 @@ class Channels {
   Map<String, Object> view(Map<String, Object> row, boolean internal) {
     var result = new LinkedHashMap<>(row);
     String cipher = (String) result.remove("api_key_ciphertext");
-    if (internal) result.put("api_key", access.secrets.decrypt(cipher));
-    else result.put("has_api_key", cipher != null);
+    if (internal) {
+      result.put("api_key", access.secrets.decrypt(cipher));
+      if (row.containsKey("paid")) result.put("paid", enabled(row.get("paid")));
+    } else result.put("has_api_key", cipher != null);
     return result;
   }
 
@@ -68,12 +73,25 @@ class Channels {
     return key;
   }
 
-  // 当前控制面进程让保存和取快照共用一把锁；数据库提交之后才提高版本号，避免读到新版号配旧数据。
-  // Serialize publication with snapshot reads on this control-plane process. The database
-  // transaction returns before the epoch moves.
+  // 定价和渠道共用快照锁。若参加外层事务，必须等最外层提交后才递增版本，回滚不发布。
+  synchronized <T> T publish(TransactionCallback<T> change) {
+    return tx.execute(status -> {
+      T result = change.doInTransaction(status);
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCommit() {
+          synchronized (Channels.this) {
+            access.redis.opsForValue().increment(versionKey());
+          }
+        }
+      });
+      return result;
+    });
+  }
+
   private synchronized Object save(Long id, JsonNode b) {
     long saved =
-        tx.execute(
+        publish(
             status -> {
               var old = id == null ? Map.<String, Object>of() : channel(id);
               String name = field(b, "name", (String) old.get("name"), 64),
@@ -140,7 +158,6 @@ class Channels {
                   id);
               return id;
             });
-    access.redis.opsForValue().increment(versionKey());
     return view(channel(saved), false);
   }
 
@@ -160,12 +177,13 @@ class Channels {
 
   // 删除成功也要提高版本号，让引擎在下一次查路由时更新列表。
   @DeleteMapping("/api/admin/channels/{id}")
-  synchronized Object delete(HttpServletRequest r, @PathVariable long id) {
+  Object delete(HttpServletRequest r, @PathVariable long id) {
     access.admin(r);
-    if (d.db.update("delete from channels where id=?", id) == 0)
-      throw new Fault(404, "CHANNEL_NOT_FOUND");
-    access.redis.opsForValue().increment(versionKey());
-    return Map.of("deleted", true);
+    return publish(status -> {
+      if (d.db.update("delete from channels where id=?", id) == 0)
+        throw new Fault(404, "CHANNEL_NOT_FOUND");
+      return Map.of("deleted", true);
+    });
   }
 
   // 快照把版本号和启用渠道一起交给通过内部鉴权的引擎。
@@ -173,11 +191,18 @@ class Channels {
   synchronized Object snapshot(HttpServletRequest r) {
     access.internal(r);
     String ver = access.redis.opsForValue().get(versionKey());
+    // 只按对外模型名精确匹配当前生效的价格，参考价、未定价和限免都不会拦住零余额用户。
+    var active = d.db.queryForList("""
+        select c.*, exists(select 1 from model_prices p
+          where p.enabled=1 and p.model=cast(c.model as binary) and p.discount_bps>0
+            and (p.input_price_micros>0 or p.output_price_micros>0)) as paid
+        from channels c where c.enabled=1 order by c.id
+        """);
     return Map.of(
         "version",
         ver == null ? 0 : Long.parseLong(ver),
         "channels",
-        mapper.channels(true).stream().map(row -> view(row, true)).toList());
+        active.stream().map(row -> view(row, true)).toList());
   }
 
   // 探活委托引擎实际访问上游，管理端收到的是探测结果。

@@ -3,6 +3,7 @@
 // 先看 refresh 如何选择查询范围，再看 save 如何区分新建、修改和只展示一次的密钥。
 import { ref, computed, onMounted, onBeforeUnmount, toRef } from "vue";
 import { request } from "./session";
+import { money } from "./billing";
 import { chatBody } from "./playground";
 import SdkSnippet from "./SdkSnippet.vue";
 import Overview from "./Overview.vue";
@@ -47,6 +48,8 @@ const percent = k => k.quota_tokens > 0
   ? Math.min(100, Math.max(0, 100 * (Number(k.used_tokens) || 0) / k.quota_tokens)) : 0;
 // 总额度包含历史签发记录。授权模型只按当前第一把有效 Key 查，不拿后台的别人的 Key 试探。
 const live = computed(() => keys.value.filter(k => k.enabled && !k.revoked_at));
+// 已吊销的 Key 仍保留历史费用，不能只合计当前授权列表。
+const spent = computed(() => keys.value.reduce((n,k)=>n+BigInt(k.spent_micros ?? 0),0n));
 const budget = computed(() => keys.value.reduce((a,k) => ({
   used_tokens:a.used_tokens + Number(k.used_tokens),
   quota_tokens:a.quota_tokens + Number(k.quota_tokens)
@@ -331,6 +334,7 @@ async function showLedger(k) {
       </div>
       <div class="panel"><span>已用 / 总额度 · Tokens</span>
         <strong>{{ fmt(budget.used_tokens) }} <small>/ {{ fmt(budget.quota_tokens) }}</small></strong>
+        <small class="key-spend">累计计费 {{ money(spent) }}</small>
         <div class="quota-total"><progress aria-label="合计额度用量" :value="percent(budget)" max="100"></progress>{{ Number(percent(budget).toFixed(2)) }}%</div>
       </div>
       <div class="panel"><span>授权模型</span>
@@ -350,6 +354,7 @@ async function showLedger(k) {
               <th>名称 / 前缀</th>
               <th>模型权限</th>
               <th>已用 / 额度</th>
+              <th>累计计费</th>
               <th>RPM</th>
               <th>状态</th>
               <th>操作</th>
@@ -366,6 +371,7 @@ async function showLedger(k) {
                 {{ fmt(k.used_tokens) }} / {{ fmt(k.quota_tokens) }}
                 <progress max="100" :value="percent(k)" :aria-label="k.name + ' 额度用量'"></progress>
               </td>
+              <td data-label="累计计费">{{ money(k.spent_micros) }}</td>
               <td data-label="RPM">{{ k.rpm_limit }}</td>
               <td data-label="状态">
                 <el-tag :type="k.revoked_at ? 'danger' : k.enabled ? 'success' : 'info'">{{ k.revoked_at ? "已吊销" : k.enabled ? "启用" : "停用" }}</el-tag>
@@ -529,7 +535,7 @@ async function showLedger(k) {
         ><div v-if="!ledger.length" class="empty">暂无扣减流水</div>
         <div v-for="l in ledger" class="ledger">
           <strong>{{ l.model }} · {{ l.total_tokens }} tokens</strong
-          ><small>{{ l.request_id }}</small>
+          ><small>{{ money(l.cost_micros) }} · {{ l.request_id }}</small>
         </div></template
       ><template v-else-if="dialog"
         ><p>

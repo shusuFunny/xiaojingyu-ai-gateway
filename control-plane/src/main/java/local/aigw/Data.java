@@ -1,13 +1,19 @@
 // 控制面的接口共用这里的查库和入参校验方法。
-// 从 account 看账号如何核实，再看 field 和 number 如何区分省略字段与填错值。
+// 从 account 看登录身份与余额如何读取，再看文件末尾怎样让浏览器无损接收大额数字。
 package local.aigw;
 
 import com.fasterxml.jackson.databind.*;
 import java.sql.Statement;
 import java.util.*;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.server.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 @Component
 class Data {
@@ -25,11 +31,28 @@ class Data {
     return rows.isEmpty() ? null : rows.get(0);
   }
 
-  // 只取启用账号的公开身份字段，已停用会话也会在这里失效。
+  static final String USER_COLUMNS =
+      "id,username,role,enabled,tier,discount_bps,balance_micros,created_at";
+
+  // 控制面查身份、验 Key 和写缓存始终使用原始整数，避免给引擎传入字符串。
   Map<String, Object> account(long id) {
-    var u = one("select id,username,role from users where id=? and enabled=1", id);
+    var u = one("select " + USER_COLUMNS + " from users where id=? and enabled=1", id);
     if (u == null) throw new Fault(401, "INVALID_SESSION");
     return u;
+  }
+
+  static Object browserMicros(long amount) {
+    // 不能用 Math.abs，最小的负数取绝对值仍会溢出。
+    if (amount < -9_007_199_254_740_991L || amount > 9_007_199_254_740_991L)
+      return Long.toString(amount);
+    return amount;
+  }
+
+  static Map<String, Object> browserUser(Map<String, Object> row) {
+    var out = new LinkedHashMap<>(row);
+    out.put("enabled", enabled(row.get("enabled")));
+    out.put("balance_micros", browserMicros(num(row, "balance_micros")));
+    return out;
   }
 
   // 参数独立绑定到预编译语句，并取回数据库生成的主键供接口回查。
@@ -85,9 +108,14 @@ class Data {
 
   // 新建默认启用，编辑时未传开关则沿用旧状态。
   static boolean flag(JsonNode b, Map<String, Object> old) {
-    if (!b.has("enabled")) return old == null || enabled(old.get("enabled"));
-    if (!b.get("enabled").isBoolean()) throw new Fault(400, "INVALID_ENABLED");
-    return b.get("enabled").asBoolean();
+    return flag(b, "enabled", old == null || enabled(old.get("enabled")));
+  }
+
+  // 模拟标记和启停开关只接受 JSON 布尔值，避免把字符串 "false" 当成真。
+  static boolean flag(JsonNode b, String key, boolean fallback) {
+    if (!b.has(key)) return fallback;
+    if (!b.get(key).isBoolean()) throw new Fault(400, "INVALID_" + key.toUpperCase(Locale.ROOT));
+    return b.get(key).asBoolean();
   }
 
   static boolean enabled(Object o) {
@@ -96,5 +124,21 @@ class Data {
 
   static void require(Object... values) {
     for (Object o : values) if (o == null) throw new Fault(400, "MISSING_FIELD");
+  }
+}
+
+// /me 直接返回内部账号对象，只在 HTTP 写出前复制公开视图，避免改变共享的查询结果。
+@RestControllerAdvice(assignableTypes = Access.class)
+class AccountResponse implements ResponseBodyAdvice<Map<String, Object>> {
+  @Override
+  public boolean supports(MethodParameter method, Class<? extends HttpMessageConverter<?>> type) {
+    return method.getMethod() != null && method.getMethod().getName().equals("me");
+  }
+
+  @Override
+  public Map<String, Object> beforeBodyWrite(Map<String, Object> body, MethodParameter method,
+      MediaType media, Class<? extends HttpMessageConverter<?>> type, ServerHttpRequest request,
+      ServerHttpResponse response) {
+    return Data.browserUser(body);
   }
 }

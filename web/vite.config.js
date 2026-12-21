@@ -19,6 +19,8 @@ const engine = process.env.GW_ENGINE_URL || "http://127.0.0.1:8000";
 // 登录、Key 和管理请求走 Java，调用日志与模型接口走 Python。
 const proxy = {
   "/api/auth": control,
+  "/api/pricing": control,
+  "/api/wallet": control, // 余额与核销归控制面，开发和线上保持同一路径。
   "/api/keys": control,
   "/api/kb": control,
   "/api/admin": control,

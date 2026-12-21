@@ -1,5 +1,6 @@
 # 从项目根构建，启动前用 --env-file deploy/.env.prod 注入真实密钥。
 # 只有 Nginx 发布端口，内部容器用服务名互访，内存上限合计 2824 MiB。
+# 单独的项目名和独立随机口令，可避免误用其他部署的数据库卷或体验账号。
 name: xiaojingyu-ai-gateway
 x-db: &db
   GW_DB_HOST: mysql

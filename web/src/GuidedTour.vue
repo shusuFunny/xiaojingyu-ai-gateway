@@ -1,9 +1,9 @@
 <script setup>
-// 前后台共用这个导览。入口放在顶栏，挖孔和解说卡随原生对话框进入顶层。
-// 先从 choose 看选中与滚动，再看 position 如何扣掉滚动容器和底部解说卡。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+// 前后台共用这套聚光灯，顶栏按钮和欢迎卡都通过 start 打开当前页导览。
+// 先看 choose 如何选中目标并滚动，再看 position 如何避开滚动容器和底部解说卡。
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { tours, visited } from "./tourSteps";
+import { businessDialogOpen, guideEvents, tours, visited, wrapDialogTab } from "./tourSteps";
 import whale from "./assets/whale-avatar.jpg";
 
 const route = useRoute();
@@ -13,7 +13,7 @@ const read = ref(false), index = ref(0), active = ref(false);
 const current = computed(() => steps.value?.[index.value]);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 let target, frame, observer, dialogs;
-const dialogBusy = () => [...document.querySelectorAll(".el-dialog")].some(e => e.getClientRects().length);
+const dialogBusy = () => businessDialogOpen() || document.querySelector(".welcome-dialog[open]");
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
 
 function close(restore = true) {
@@ -21,6 +21,7 @@ function close(restore = true) {
   active.value = false;
   cancelAnimationFrame(frame);
   frame = 0;
+  target = null;
   observer?.disconnect();
   dialogs?.disconnect();
   window.removeEventListener("resize", schedule);
@@ -35,7 +36,11 @@ watch(() => route.fullPath, () => {
   leave();
   read.value = !!steps.value && visited(route.name);
 }, { immediate: true, flush: "sync" });
-onBeforeUnmount(leave);
+onMounted(() => guideEvents.addEventListener("tour", start));
+onBeforeUnmount(() => {
+  guideEvents.removeEventListener("tour", start);
+  leave();
+});
 
 // 页面可以滚动，折线下方的模块同样有效。只有没渲染或没有显示尺寸时才换目标。
 function find(step) {
@@ -121,16 +126,18 @@ function schedule() {
 
 async function start() {
   if (!steps.value || active.value || dialogBusy()) return;
-  read.value = visited(route.name, true);
   index.value = 0;
   active.value = true;
   await nextTick();
   if (!active.value) return;
+  // 让出渲染时机后再检查一次，防止同一轮打开两个顶层弹窗或误消未读蓝点。
+  if (dialogBusy()) return leave();
   modal.value.showModal();
+  read.value = visited(route.name, true);
   observer = new ResizeObserver(schedule);
   // 编辑、签发等业务弹窗优先，旧弹窗留在 DOM 中但不可见时无需阻止导览。
   dialogs = new MutationObserver(() => { if (dialogBusy()) leave(); });
-  dialogs.observe(document.body, { subtree:true, childList:true, attributes:true, attributeFilter:["style","class"] });
+  dialogs.observe(document.body, { subtree:true, childList:true, attributes:true, attributeFilter:["style","class","open"] });
   window.addEventListener("scroll", schedule, true);
   window.addEventListener("resize", schedule);
   window.addEventListener("blur", leave);
@@ -144,12 +151,7 @@ function keyboard(e) {
     const delta = e.key === "ArrowLeft" ? -1 : 1;
     choose(index.value + delta, delta);
   } else if (e.key === "Tab") {
-    const buttons = [...card.value.querySelectorAll("button:enabled")];
-    const [first] = buttons, last = buttons.at(-1);
-    if (e.target === (e.shiftKey ? first : last)) {
-      e.preventDefault();
-      (e.shiftKey ? last : first).focus();
-    }
+    wrapDialogTab(e);
   }
 }
 </script>

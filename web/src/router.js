@@ -6,6 +6,13 @@ import LoginPage from "./LoginPage.vue";
 import PortalLayout from "./PortalLayout.vue";
 import AdminLayout from "./AdminLayout.vue";
 import ChatPage from "./ChatPage.vue";
+import PricingPage from "./PricingPage.vue";
+import WalletPage from "./WalletPage.vue";
+import GuidePage from "./GuidePage.vue";
+import AntiFraudLabPage from "./AntiFraudLabPage.vue";
+import AdminRedemptionsPage from "./AdminRedemptionsPage.vue";
+import UsagePage from "./UsagePage.vue";
+import AdminPricingPage from "./AdminPricingPage.vue";
 import DataPage from "./DataPage.vue";
 import UsersPage from "./UsersPage.vue";
 import AccessPage from "./AccessPage.vue";
@@ -15,11 +22,13 @@ import AgentPage from "./AgentPage.vue";
 // 后台路由和侧栏共用这份清单，子路径、页面标题和栏目来自同一行。
 export const adminLinks = [
   ["overview", "运行总览", "总览"],
+  ["pricing", "模型定价", "定价"],
   ["channels", "模型渠道", "渠道"],
   ["kb", "知识库管理", "知识库"],
   ["agent", "智能助手", "智能助手"],
   ["keys", "API Key 管理", "API Key"],
   ["logs", "调用记录", "调用记录"],
+  ["redemptions", "兑换码管理", "兑换码"],
   ["users", "用户管理", "用户管理"],
 ];
 export const router = createRouter({
@@ -32,6 +41,13 @@ export const router = createRouter({
       component: PortalLayout,
       children: [
         { path: "", name: "chat", component: ChatPage },
+        // 价格接口允许游客访问，带用户信息的网页仍经过统一登录回跳。
+        { path: "pricing", name: "pricing", component: PricingPage, meta: { auth: true } },
+        { path: "usage", name: "usage", component: UsagePage, meta: { auth: true } },
+        { path: "wallet", name: "wallet", component: WalletPage, meta: { auth: true } },
+        { path: "guide", name: "guide", component: GuidePage, meta: { auth: true } },
+        // 教学沙盒与前台共用登录守卫。静态导入可避免操作时再请求脚本或样式。
+        { path: "antifraud", name: "antifraud", component: AntiFraudLabPage, meta: { auth: true } },
         { path: "kb", name: "kb", component: KnowledgePage },
         { path: "agent", name: "agent", component: AgentPage },
         {
@@ -52,8 +68,8 @@ export const router = createRouter({
           path,
           name: "admin-" + path,
           meta: { title },
-          component: { users: UsersPage, kb: KnowledgePage, agent: AgentPage }[path] || DataPage,
-          props: { users: false, kb: { admin: true }, agent: false }[path] ?? { section },
+          component: { redemptions: AdminRedemptionsPage, pricing: AdminPricingPage, users: UsersPage, kb: KnowledgePage, agent: AgentPage }[path] || DataPage,
+          props: { redemptions: false, pricing: false, users: false, kb: { admin: true }, agent: false }[path] ?? { section },
         })),
         // 即使后台地址拼错，也先经过父路由的管理员检查，再显示找不到页面。
         {

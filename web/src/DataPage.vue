@@ -2,13 +2,16 @@
 // 个人 Key 页和多个后台栏目共用这张数据页，由路由传入栏目与个人视图标志。
 // 先看 refresh 如何选择查询范围，再看 save 如何区分新建、修改和只展示一次的密钥。
 import { ref, computed, onMounted, onBeforeUnmount, toRef } from "vue";
-import { request } from "./session";
+import { request, user } from "./session";
 import { money } from "./billing";
 import { chatBody } from "./playground";
 import SdkSnippet from "./SdkSnippet.vue";
 import Overview from "./Overview.vue";
 import LogDetail from "./LogDetail.vue";
 
+const isAdmin = computed(() => user.value?.role === "ADMIN");
+// 上限取自打开弹窗时的记录。若跟着 v-model 一起变，输入多少就会放行多少。
+const originalKey = ref(null);
 const props = defineProps({
   section: { type: String, required: true },
   personal: Boolean,
@@ -155,6 +158,7 @@ function openChannel(c) {
 }
 // 同一张 Key 表单支持新建与编辑，编辑时把允许模型列表转为可填写的名称串。
 function openKey(k) {
+  originalKey.value = k ?? null;
   edit.value = k
     ? { ...k, models: k.allowed_models.join(", ") }
     : {
@@ -189,7 +193,9 @@ async function save() {
               .split(/[,，]/)
               .map((s) => s.trim())
               .filter(Boolean),
-            quota_tokens: v.quota_tokens,
+            // 超大配额转为 JS 数字可能丢精度，没改动时交由服务端保留原值。
+            ...(v.id && v.quota_tokens === originalKey.value?.quota_tokens
+              ? {} : { quota_tokens: v.quota_tokens }),
             rpm_limit: v.rpm_limit,
             enabled: !!v.enabled,
           };
@@ -501,16 +507,22 @@ async function showLedger(k) {
           ><label
             >每分钟请求数<input
               v-model.number="edit.rpm_limit"
+              :max="isAdmin ? undefined : Math.max(60, originalKey?.rpm_limit ?? 0)"
               type="number"
               min="1"
               required /></label
           ><label
             >Token 额度<input
               v-model.number="edit.quota_tokens"
+              :max="isAdmin ? undefined : Math.max(1000000, originalKey?.quota_tokens ?? 0)"
               type="number"
               min="0"
-              required /></label></template
-        ><label class="check"
+              required /></label>
+          <small v-if="!isAdmin" class="key-policy" style="color: var(--muted)">
+            普通用户上限为 60 RPM / 1,000,000 Tokens。管理员授予的更高限额可原样保留，修改时须回到上限内。已有模型白名单只能收窄，不能清空或放宽。
+          </small>
+        </template>
+        <label class="check"
           ><input type="checkbox" v-model="edit.enabled" />启用</label
         >
         <div v-if="notice" role="alert" class="error">{{ notice }}</div>

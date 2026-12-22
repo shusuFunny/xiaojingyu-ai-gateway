@@ -23,6 +23,7 @@ class Backend:
         self.users = [dict(id=1, username="admin", role="ADMIN", balance_micros=0),
                       dict(id=2, username="demo", role="USER", balance_micros=0)]
         self.polls = 0
+        self.authenticated, self.key_calls = [], []
 
     def adjust(self, uid, body):
         account = next(u for u in self.users if u["id"] == uid)
@@ -49,24 +50,44 @@ class Backend:
 
         if path == "/api/auth/login":
             assert post and body["password"] == self.logins[body["username"]]
+            self.authenticated.append(body["username"])
             return ok({"access_token": body["username"]})
         user = r.headers["Authorization"].split(" ")[1]
         assert user in self.logins
         if path == "/api/auth/me":
             return ok(next(u for u in self.users if u["username"] == user))
-        if path.startswith("/api/keys/"):
-            assert r.method == "PATCH"
-            key = next(k for k in self.keys if k["id"] == int(path.split("/")[-1]))
-            assert key["owner"] == user and not key.get("revoked_at")
-            key.update(body)
-            return ok(key)
-        if path == "/api/keys":
-            assert user in ("bench", "demo")
+        if path == "/api/keys" or path.startswith("/api/keys/"):
+            # 权限由当前会话决定，不能依据请求体里写的归属人判断。
+            uid = next(u["id"] for u in self.users if u["username"] == user)
+            admin = user == "admin"
+            self.key_calls.append((user, r.method))
+            if r.method == "GET":
+                if admin and r.url.params.get("scope") != "mine":
+                    return ok(self.keys)
+                return ok([k for k in self.keys if k["user_id"] == uid])
+            old = {}
             if not post:
-                assert r.url.params["scope"] == "mine"
-                return ok([k for k in self.keys if k["owner"] == user])
-            secret = f"sk-{user}-{len(self.keys)}"
-            key = dict(body, owner=user, used_tokens=0, key_prefix=secret, id=len(self.keys)+1)
+                assert r.method == "PATCH"
+                old = next(k for k in self.keys if k["id"] == int(path.split("/")[-1]))
+                assert not old.get("revoked_at")
+            if not admin:
+                if (post and "user_id" in body) or old.get("user_id", uid) != uid:
+                    return ok({"error": {"code": "FORBIDDEN"}}, 403)
+                for field, limit, code in (("rpm_limit", 60, "RPM_LIMIT_EXCEEDED"),
+                                           ("quota_tokens", 1_000_000, "QUOTA_LIMIT_EXCEEDED")):
+                    if body.get(field, 0) > limit and body[field] != old.get(field):
+                        return ok({"error": {"code": code}}, 400)
+                allowed = old.get("allowed_models")
+                requested = body.get("allowed_models", allowed)
+                if allowed and (not requested or not set(requested).issubset(allowed)):
+                    return ok({"error": {"code": "MODEL_SCOPE_FORBIDDEN"}}, 403)
+            if old:
+                old.update(body)
+                return ok(old)
+            owner_id = body.get("user_id", uid)
+            owner = next(u["username"] for u in self.users if u["id"] == owner_id)
+            secret = f"sk-{owner}-{len(self.keys)}"
+            key = dict(body, user_id=owner_id, owner=owner, used_tokens=0, key_prefix=secret, id=len(self.keys)+1)
             self.keys.append(key)
             return ok(dict(key, key=secret))
         assert user == "admin"
@@ -113,6 +134,19 @@ class Backend:
         return ok(rows[-1])
 
 
+def test_user_cannot_delegate_or_raise_limits():
+    backend = Backend()
+    with httpx.Client(transport=httpx.MockTransport(backend), base_url="http://local",
+                      headers={"Authorization": "Bearer demo"}) as client:
+        path = "/api/keys"
+        assert client.post(path, json={"user_id": 1}).status_code == 403
+        key = client.post(path, json={"name": "limited", "allowed_models": ["mock-chat"]}).json()
+        for bad in ({"rpm_limit": 61}, {"quota_tokens": 1_000_001}):
+            assert client.post(path, json=bad).status_code == 400
+            assert client.patch(f"{path}/{key['id']}", json=bad).status_code == 400
+        assert client.patch(f"{path}/{key['id']}", json={"allowed_models": []}).status_code == 403
+
+
 def test_repeat_and_repair(tmp_path, monkeypatch):
     monkeypatch.setattr(seed.time, "sleep", lambda _: None)
     backend = Backend()
@@ -129,6 +163,10 @@ def test_repeat_and_repair(tmp_path, monkeypatch):
             s.run()
         assert times == [p.stat().st_mtime_ns for p in (env, store)]
         assert original == env.read_bytes() and b"sk-demo" not in original
+        assert backend.authenticated == ["admin", "demo", "bench"] * 2
+        assert [k["user_id"] for k in backend.keys] == [2, 3, 3]
+        assert all(actor == "admin" for actor, _ in backend.key_calls)
+        assert backend.key_calls.count(("admin", "POST")) == 3
         assert len(backend.users) == 3 and len(backend.libs) == 1
         assert len(backend.transactions) == 3
         assert backend.libs[0]["visibility"] == "PUBLIC"
@@ -142,6 +180,7 @@ def test_repeat_and_repair(tmp_path, monkeypatch):
         for key in backend.keys[1:]:
             key["allowed_models"] = ["mock-chat", "mock-coder"]
         s.run()
+        assert backend.key_calls.count(("admin", "PATCH")) == 3
         assert [k["allowed_models"] for k in backend.keys] == scopes
         assert env.read_bytes() == original and times == [p.stat().st_mtime_ns for p in (env, store)]
         backend.keys[0]["revoked_at"] = "revoked"

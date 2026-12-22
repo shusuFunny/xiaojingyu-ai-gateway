@@ -1,0 +1,80 @@
+# 提交到主分支和合并请求都跑这四项检查。只读仓库，不需要部署凭据。
+# 安装好工具与依赖后，测试只用本地数据和模拟服务，不连接运行中的网关。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 构建根路径控制台
+        working-directory: web
+        run: |
+          npm ci
+          VITE_BASE=/ npm run build
+      - name: 按 ES 模块检查前端和部署脚本
+        run: |
+          git ls-files -z -- 'web/*.js' 'web/*.mjs' 'deploy/*.js' 'deploy/*.mjs' |
+            while IFS= read -r -d '' file; do
+              node --input-type=module --check < "$file" || exit 1
+            done
+
+  python-and-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安装模拟上游和测试依赖
+        run: python -m pip install -r deploy/mock-upstream/requirements.txt httpx==0.28.1 pytest
+      - name: 检查 Shell 与 Python 语法
+        run: |
+          git ls-files -z -- '*.sh' | xargs -0 -n1 bash -n
+          git ls-files -z -- 'ai-engine/gateway/*.py' 'deploy/mock-upstream/*.py' 'deploy/scripts/*.py' | xargs -0 python -m py_compile
+      - name: 运行模拟上游和种子脚本测试
+        run: python -m pytest -q deploy/mock-upstream/tests deploy/scripts/tests
+
+  java-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: control-plane/pom.xml
+      # 集成测试需要独立 MySQL 和 Redis，这里只编译主程序与测试代码。
+      - name: 编译控制面及测试
+        working-directory: control-plane
+        run: |
+          sed -i 's/\r$//' mvnw
+          sh mvnw -B test-compile
+
+  compose-and-nginx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 用空凭据模板校验编排
+        run: docker compose --env-file deploy/.env.prod.example -f deploy/docker-compose.prod.yml config --quiet
+      # 仅让 Nginx 解析服务名，不启动任何业务容器或发布端口。
+      - name: 隔离检查反向代理配置
+        run: |
+          docker run --rm --network none \
+            --add-host control-plane:127.0.0.1 --add-host ai-engine:127.0.0.1 \
+            -v "$PWD/deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            nginx:1.27-alpine nginx -t

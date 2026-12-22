@@ -13,6 +13,26 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 class Keys {
+  static final int USER_MAX_RPM = 60;
+  static final long USER_MAX_QUOTA_TOKENS = 1_000_000L;
+
+  private static boolean isAdmin(Map<String, Object> u) {
+    return "ADMIN".equals(u.get("role"));
+  }
+
+  // 普通用户可以原样保留管理员授予的高限额。主动改值时，两个字段各自回到自助范围。
+  private static void checkLimits(long rpm, long quota, long oldRpm, long oldQuota) {
+    if (rpm > USER_MAX_RPM && rpm != oldRpm) throw new Fault(400, "RPM_LIMIT_EXCEEDED");
+    if (quota > USER_MAX_QUOTA_TOKENS && quota != oldQuota)
+      throw new Fault(400, "QUOTA_LIMIT_EXCEEDED");
+  }
+
+  private Set<String> decodeSet(Object json) {
+    var names = new HashSet<String>();
+    for (var item : d.decode(json)) names.add(item.asText());
+    return names;
+  }
+
   final Data d;
   final Access access;
   final TransactionTemplate tx;
@@ -41,11 +61,10 @@ class Keys {
   }
 
   // 按编号处理 Key 前先核对归属，管理员可以管理其他用户的 Key。
-  private Map<String, Object> owned(HttpServletRequest r, long id) {
-    var u = access.account(r);
+  private Map<String, Object> owned(Map<String, Object> u, long id) {
     var k = byId(id);
     if (k == null) throw new Fault(404, "KEY_NOT_FOUND");
-    if (!"ADMIN".equals(u.get("role")) && num(k, "user_id") != num(u, "id"))
+    if (!isAdmin(u) && num(k, "user_id") != num(u, "id"))
       throw new Fault(403, "FORBIDDEN");
     return k;
   }
@@ -77,7 +96,7 @@ class Keys {
   Object list(HttpServletRequest r, @RequestParam(name = "scope", required = false) String scope) {
     var u = access.account(r);
     var keys =
-        "ADMIN".equals(u.get("role")) && !"mine".equals(scope)
+        isAdmin(u) && !"mine".equals(scope)
             ? d.db.queryForList("select * from api_keys order by id desc")
             : d.db.queryForList(
                 "select * from api_keys where user_id=? order by id desc", u.get("id"));
@@ -89,10 +108,14 @@ class Keys {
   Object create(HttpServletRequest r, @RequestBody JsonNode b) {
     var u = access.account(r);
     long owner = number(b, "user_id", num(u, "id"), 1, Long.MAX_VALUE);
-    if (owner != num(u, "id") && !"ADMIN".equals(u.get("role"))) throw new Fault(403, "FORBIDDEN");
+    if (!isAdmin(u) && b.has("user_id")) throw new Fault(403, "FORBIDDEN");
     d.account(owner);
     String name = field(b, "name", null, 64);
     require(name);
+    // 先按接口类型和整数范围验完两个字段，再判断账号权限，拒绝时不生成密钥。
+    long rpm = number(b, "rpm_limit", USER_MAX_RPM, 1, Integer.MAX_VALUE);
+    long quota = number(b, "quota_tokens", 100000, 0, Long.MAX_VALUE);
+    if (!isAdmin(u)) checkLimits(rpm, quota, 0, 0);
     String secret = access.secrets.token();
     long id =
         d.insert(
@@ -104,8 +127,8 @@ class Keys {
             secret.substring(0, 16),
             Secrets.hash(secret),
             models(b, "[]"),
-            number(b, "rpm_limit", 60, 1, Integer.MAX_VALUE),
-            number(b, "quota_tokens", 100000, 0, Long.MAX_VALUE),
+            rpm,
+            quota,
             flag(b, null));
     var result = view(byId(id));
     result.put("key", secret);
@@ -115,15 +138,28 @@ class Keys {
   // 变更模型、限额或开关后清除缓存，让下一次验证重新读取配置。
   @PatchMapping("/api/keys/{id}")
   synchronized Object patch(HttpServletRequest r, @PathVariable long id, @RequestBody JsonNode b) {
-    var old = owned(r, id);
+    var u = access.account(r);
+    var old = owned(u, id);
     if (old.get("revoked_at") != null) throw new Fault(409, "KEY_REVOKED");
+    long oldRpm = num(old, "rpm_limit"), oldQuota = num(old, "quota_tokens");
+    long rpm = number(b, "rpm_limit", oldRpm, 1, Integer.MAX_VALUE);
+    long quota = number(b, "quota_tokens", oldQuota, 0, Long.MAX_VALUE);
+    if (!isAdmin(u)) checkLimits(rpm, quota, oldRpm, oldQuota);
+    String allowed = models(b, old.get("allowed_models_json").toString());
+    if (!isAdmin(u) && b.has("allowed_models")) {
+      // 空名单代表全部模型，不能借清空或传 null 解除已有的限制。
+      var before = decodeSet(old.get("allowed_models_json"));
+      var after = decodeSet(allowed);
+      if (!before.isEmpty() && (after.isEmpty() || !before.containsAll(after)))
+        throw new Fault(403, "MODEL_SCOPE_FORBIDDEN");
+    }
     d.db.update(
         "update api_keys set name=?,allowed_models_json=?,rpm_limit=?,quota_tokens=?,enabled=?"
             + " where id=?",
         field(b, "name", (String) old.get("name"), 64),
-        models(b, old.get("allowed_models_json").toString()),
-        number(b, "rpm_limit", num(old, "rpm_limit"), 1, Integer.MAX_VALUE),
-        number(b, "quota_tokens", num(old, "quota_tokens"), 0, Long.MAX_VALUE),
+        allowed,
+        rpm,
+        quota,
         flag(b, old),
         id);
     access.redis.delete(cache(old));
@@ -133,7 +169,7 @@ class Keys {
   // 吊销保留记录、流水和首次吊销时间，同时停用 Key 并清除验证缓存。
   @DeleteMapping("/api/keys/{id}")
   synchronized Object revoke(HttpServletRequest r, @PathVariable long id) {
-    var old = owned(r, id);
+    var old = owned(access.account(r), id);
     d.db.update(
         "update api_keys set enabled=0,revoked_at=coalesce(revoked_at,utc_timestamp(6)) where id=?",
         id);
@@ -144,7 +180,7 @@ class Keys {
   // 先核实查看者是否有权管理这把 Key，再取最近的额度流水。
   @GetMapping("/api/keys/{id}/ledgers")
   Object ledger(HttpServletRequest r, @PathVariable long id) {
-    owned(r, id);
+    owned(access.account(r), id);
     return d.db.queryForList(
         "select * from quota_ledgers where api_key_id=? order by id desc limit 500", id);
   }

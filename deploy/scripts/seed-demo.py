@@ -171,10 +171,11 @@ class Seed:
                 raise TimeoutError(name)
         return lib["id"]
 
-    def key(self, name, rpm, models, saved=None):
+    # 管理员能看到全站 Key。必须同时匹配归属、名称和吊销状态，不能修到其他人的同名 Key。
+    def key(self, owner_id, name, rpm, models, saved=None):
         path = "/api/keys"
-        row = next((k for k in self.call(path + "?scope=mine")
-                    if k["name"] == name and not k.get("revoked_at")), None)
+        row = next((k for k in self.call(path)
+                    if k["user_id"] == owner_id and k["name"] == name and k.get("revoked_at") is None), None)
         spec = dict(name=name, rpm_limit=rpm, allowed_models=models, enabled=True)
         budget = 50000000 if saved is not None else 1000000
         if row:
@@ -188,7 +189,7 @@ class Seed:
         else:
             if saved is not None and (name in saved or name + "_ID" in saved):
                 raise ValueError(f"{name} 与已保存凭据不符，保留原文件，请先核对备份")
-            row = self.call(path, {**spec, "quota_tokens": budget})
+            row = self.call(path, {**spec, "user_id": owner_id, "quota_tokens": budget})
             if saved is not None:
                 saved[name] = row["key"]
         if saved is not None:
@@ -216,15 +217,19 @@ class Seed:
         ))
         self.top_up(users["demo"], 10_000_000, 50_000_000)
         self.top_up(users["bench"], 100_000_000, 1_000_000_000)
+        # 两个普通账号都要实登核验。签发和修复统一恢复管理员身份，不让压测账号自提额度。
+        admin_headers = self.headers
         demo_id = self.login("demo", self.env["GW_DEMO_PASSWORD"], "USER")
-        self.key("公开体验", 60, MOCK_MODELS)
-        if self.login("bench", read_env(store)["PASSWORD"], "USER") == demo_id:
+        bench_id = self.login("bench", read_env(store)["PASSWORD"], "USER")
+        if bench_id == demo_id:
             raise ValueError("压测账号必须独立")
+        self.headers = admin_headers
+        self.key(demo_id, "公开体验", 60, MOCK_MODELS)
         values = read_env(self.folder / "k6.env")
         values["COLLECTION_ID"] = str(library)
         # 压测数据必须能跨版本比较，两把 Key 始终只允许原来的 mock-chat。
-        self.key("BENCH_KEY", 100000, ["mock-chat"], values)
-        self.key("LIMIT_KEY", 60, ["mock-chat"], values)
+        self.key(bench_id, "BENCH_KEY", 100000, ["mock-chat"], values)
+        self.key(bench_id, "LIMIT_KEY", 60, ["mock-chat"], values)
 
 
 if __name__ == "__main__":

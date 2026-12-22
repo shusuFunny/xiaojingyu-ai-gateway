@@ -4,6 +4,7 @@
 
 **v1.1 · 试用四档模拟模型，查看原文引用，逐笔核对 Token 和钱包扣款。**
 
+[![CI](https://github.com/shusuFunny/xiaojingyu-ai-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shusuFunny/xiaojingyu-ai-gateway/actions/workflows/ci.yml)
 ![Java 17](https://img.shields.io/badge/Java-17-2354A4)
 ![FastAPI](https://img.shields.io/badge/Python-FastAPI-087F78)
 ![Vue 3](https://img.shields.io/badge/Vue-3-147856)
@@ -144,6 +145,14 @@ flowchart LR
 ## 运行与核账
 
 [部署指南](deploy/README.md) 包含启动检查、故障定位与四关 k6 命令。按 [冒烟](deploy/k6/01-smoke.js)、[负载阶梯](deploy/k6/02-load-knee.js)、[分钟限流](deploy/k6/03-rate-limit-spike.js)、[断流与 RAG](deploy/k6/04-sse-abort-and-rag.js) 顺序在隔离环境执行，最后用 [verify-ledger.sql](deploy/sql/verify-ledger.sql) 在同一快照做七项双向核账。逐项检查 Key 累计用量、重复请求号、日志与用量流水、待结算请求、每日费用汇总、钱包余额与累计入账、扣款及兑换凭证。七个结果集均应为空。
+
+## 适用范围与生产化边界
+
+- **Key 权限**。普通用户自助签发或调整单把 Key 时，上限为每分钟 60 次、累计 1,000,000 Tokens。高限额由管理员授予，改名时可以原样保留。已有模型白名单只能维持或收窄，清空代表允许全部模型，因此也会被拒绝。
+- **单机部署**。七个容器按单台 2C4G 主机设计。单实例控制面用 `synchronized` 配合 MySQL 行锁，缓存和限流共用一个 Redis。多副本扩容前应引入分布式锁，拆分缓存与限流。
+- **计量依据**。只按上游实际返回的 `usage` 结算，不用本地 tokenizer 估算。流式请求中途断开记为 `CLIENT_ABORTED`，网关按零扣费处理。外部供应商可能仍会计费。
+- **钱包后结算**。付费模型在余额大于零时放行，完成后按实际用量扣款。并发在途请求可能让余额短暂为负。余额降至零或更低后，新的付费请求会收到 HTTP 402。
+- **公网收费前**。先与上游约定缺失 `usage` 时的补查与核账办法，再增加单用户并发上限或费用预授权。对外入口应启用 TLS/HTTPS，单独监控异常调用、待结算请求和余额变化并配置告警。
 
 ## 开源协议与视觉素材版权
 

@@ -119,6 +119,82 @@ class ControlTest extends ControlFixture {
   private static final Set<String> USER_COLUMNS =
       Set.of("id", "username", "role", "enabled", "tier", "discount_bps", "balance_micros", "created_at");
 
+  // 对同一把 Key 验证新建、收窄和再次编辑，避免只拦新建而放过修改。
+  @Test
+  @Transactional
+  void userKeyLimitsAndModelScope() {
+    var owner = users.create(admin, newUser("limits-" + UUID.randomUUID()));
+    var user = session(owner);
+    var body = d.json.createObjectNode().put("name", "limits")
+        .put("rpm_limit", 60).put("quota_tokens", 1_000_000);
+    body.putArray("allowed_models").add("mock-chat").add("mock-free");
+    expectFault(403, "FORBIDDEN",
+        () -> keys.create(user, body.deepCopy().put("user_id", Data.num(owner, "id"))));
+    var issued = d.json.valueToTree(keys.create(user, body));
+    long id = issued.get("id").asLong();
+    assertEquals(Keys.USER_MAX_RPM, issued.get("rpm_limit").asInt());
+    assertEquals(Keys.USER_MAX_QUOTA_TOKENS, issued.get("quota_tokens").asLong());
+    for (int n : new int[] {61, Integer.MAX_VALUE}) {
+      var bad = body.deepCopy().put("rpm_limit", n);
+      expectFault(400, "RPM_LIMIT_EXCEEDED", () -> keys.create(user, bad));
+      expectFault(400, "RPM_LIMIT_EXCEEDED", () -> keys.patch(user, id, bad));
+    }
+    for (long n : new long[] {1_000_001L, Long.MAX_VALUE}) {
+      var bad = body.deepCopy().put("quota_tokens", n);
+      expectFault(400, "QUOTA_LIMIT_EXCEEDED", () -> keys.create(user, bad));
+      expectFault(400, "QUOTA_LIMIT_EXCEEDED", () -> keys.patch(user, id, bad));
+    }
+    for (var bad : List.of(body.deepCopy().put("rpm_limit", 1L + Integer.MAX_VALUE),
+        body.deepCopy().put("quota_tokens", "10"), body.deepCopy().put("quota_tokens", -1))) {
+      expectFault(400, "INVALID_NUMBER", () -> keys.create(user, bad));
+      expectFault(400, "INVALID_NUMBER", () -> keys.patch(user, id, bad));
+    }
+    var narrow = body.deepCopy().put("enabled", false).put("name", "narrow");
+    narrow.putArray("allowed_models").add("mock-chat");
+    var reduced = d.json.valueToTree(keys.patch(user, id, narrow));
+    assertFalse(reduced.get("enabled").asBoolean());
+    assertEquals("narrow", reduced.get("name").asText());
+    var empty = body.deepCopy();
+    empty.putArray("allowed_models");
+    for (var bad : List.of(empty, body.deepCopy().putNull("allowed_models"), body))
+      expectFault(403, "MODEL_SCOPE_FORBIDDEN", () -> keys.patch(user, id, bad));
+    var restored = d.json.valueToTree(keys.patch(user, id, d.json.createObjectNode().put("enabled", true)));
+    assertTrue(restored.get("enabled").asBoolean());
+    assertEquals(narrow.get("allowed_models"), restored.get("allowed_models"));
+  }
+
+  // 压测 Key 由管理员代签。持有人改名不丢授权，但不能复用旧授权修改上限。
+  @Test
+  @Transactional
+  void delegatedKeyKeepsOnlyOriginalHighLimits() {
+    var owner = users.create(admin, newUser("delegated-" + UUID.randomUUID()));
+    var user = session(owner);
+    var body = d.json.createObjectNode().put("user_id", Data.num(owner, "id")).put("name", "bench")
+        .put("rpm_limit", 100_000).put("quota_tokens", 50_000_000);
+    body.putArray("allowed_models").add("mock-chat");
+    long id = d.json.valueToTree(keys.create(admin, body)).get("id").asLong();
+    var change = d.json.createObjectNode().put("name", "renamed");
+    var saved = d.json.valueToTree(keys.patch(user, id, change));
+    assertEquals("renamed", saved.get("name").asText());
+    assertEquals(100_000, saved.get("rpm_limit").asInt());
+    assertEquals(50_000_000, saved.get("quota_tokens").asLong());
+    keys.patch(user, id, change.put("rpm_limit", 100_000).put("quota_tokens", 50_000_000));
+    for (int n : new int[] {99_999, 100_001})
+      expectFault(400, "RPM_LIMIT_EXCEEDED", () -> keys.patch(user, id, change.deepCopy().put("rpm_limit", n)));
+    expectFault(400, "QUOTA_LIMIT_EXCEEDED",
+        () -> keys.patch(user, id, change.deepCopy().put("quota_tokens", 50_000_001)));
+    change.putArray("allowed_models").add("mock-chat").add("mock-free");
+    expectFault(403, "MODEL_SCOPE_FORBIDDEN", () -> keys.patch(user, id, change));
+    var expanded = d.json.valueToTree(keys.patch(admin, id,
+        change.put("rpm_limit", Integer.MAX_VALUE).put("quota_tokens", Long.MAX_VALUE)));
+    assertEquals(Long.MAX_VALUE, expanded.get("quota_tokens").asLong());
+    assertEquals(Integer.MAX_VALUE, expanded.get("rpm_limit").asInt());
+    assertEquals(change.get("allowed_models"), expanded.get("allowed_models"));
+    keys.patch(user, id, d.json.createObjectNode().put("rpm_limit", 60).put("quota_tokens", 0));
+    var unrestricted = d.json.valueToTree(keys.patch(admin, id, change.putNull("allowed_models")));
+    assertTrue(unrestricted.get("allowed_models").isEmpty());
+  }
+
   @Test
   void createAndListUsers() throws Exception {
     var name = "portal-" + UUID.randomUUID();
